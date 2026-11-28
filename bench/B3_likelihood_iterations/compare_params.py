@@ -49,8 +49,8 @@ def main(results):
     print("| cell | tol | max d gain prob | max d loss prob | rel d expected gains | rel d expected losses | max d site lnL |")
     print("|---|---|---|---|---|---|---|")
     for cell in sorted(glob.glob(os.path.join(results, "data_*"))):
-        runs = sorted(glob.glob(os.path.join(cell, "o_*")), key=lambda p: float(os.path.basename(p)[2:]))
-        runs = [r for r in runs if os.path.isdir(r)]
+        runs = [r for r in glob.glob(os.path.join(cell, "o_*")) if os.path.isdir(r)]
+        runs.sort(key=lambda p: float(os.path.basename(p)[2:]))
         if len(runs) < 2:
             continue
         ref = load(runs[0])

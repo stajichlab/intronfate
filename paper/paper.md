@@ -28,7 +28,7 @@ that still need a run. Do not cite from memory: check each paper.bib entry again
 <!-- PROSE DRAFT 2026-11-28 (~820 words, body only). Numbers come from: V3 (52 s, 7.0 GB, 1.6 s), B2 (10^8 cells; likelihood 1,216 s),
 V6 tier A + B1 (Dollo 0.17 s vs 0.58 s, likelihood 1.5 s), L1 and V1. TODO(author) to verify before submission: the D1 conda/container
 'within 0.2 percent' statement; 'rarely documented or tested' (opinion about the field); the use-case paragraph has no numbers yet
-(P1, V7 results); the likelihood-scaling sentence uses B3 (tolerance effect measured on lnL only, parameters not compared). -->
+(P1, V7 results); the likelihood-scaling sentence uses B3 (tolerance effect: lnL and fitted parameters compared, B3). -->
 
 # Summary
 
@@ -85,7 +85,7 @@ matrix with one command each (`convert --from-malin`, `--to-malin`).
 **Speed and scale.** Projection of 1,000 fungal genomes in one process takes 52 s and 7.0 GB; the largest
 annotation in the genome collection tested (165 MB uncompressed) takes 1.6 s. On simulated data, import, Dollo and parsimony
 scale linearly in matrix size: a matrix of 1,000 taxa and 100,000 sites (10^8 cells) imports in 26 s and is scored in about 35 s,
-using 5.8 GB. The likelihood is slower because it iterates to convergence: on the same simulated data it took 1,216 s for 30 taxa and 100,000 sites at the default tolerance, and a looser `--ml-tol` cut 30 taxa and 10,000 sites from 104 s to 12.8 s with a log-likelihood change of 0.4. On a real nine-species set with 15,697 sites it takes 1.5 s. For Dollo
+using 5.8 GB. The likelihood is slower because it iterates to convergence: on the same simulated data it took 1,216 s for 30 taxa and 100,000 sites at the default tolerance, and a looser `--ml-tol` cut 30 taxa and 10,000 sites from 104 s to 12.8 s with a log-likelihood change of 0.4 and branch probabilities within 0.002. On a real nine-species set with 15,697 sites it takes 1.5 s. For Dollo
 parsimony on that set, `intronfate` took 0.17 s and MALIN's command-line program 0.58 s; both are fast, and we make no
 speed claim for the likelihood against MALIN.
 
