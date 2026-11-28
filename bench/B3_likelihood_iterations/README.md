@@ -33,7 +33,7 @@ python3 -I test_read_summary.py
 
 **Where the time goes.** In the 30 x 10,000 trace the E-steps account for 102.7 s of 104.1 s; the M-step is negligible. The cost is
 iterations x E-step (about 9 ms per E-step here, single-threaded, 3e5 cells). The default tolerance runs thousands of iterations because
-EM converges linearly: the last 8,000 iterations of that run move the log-likelihood by under 1e-3.
+EM converges linearly, and the trace shows the final cycles improving the log-likelihood by about 1e-4 and then 1e-6.
 
 **What looser tolerances do.** Relative to the default: 1e-4/1e-5 is 2 to 8 times faster (7 to 8 times for 30 taxa) and changes the final lnL by 0.02 to 0.43;
 1e-2/1e-3 is 7 to 59 times faster and changes it by 0.9 to 3.6 (on lnL values of -4,700 to -47,000). The lnL is the only
