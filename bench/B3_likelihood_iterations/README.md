@@ -37,9 +37,27 @@ EM converges linearly, and the trace shows the final cycles improving the log-li
 
 **What looser tolerances do.** Relative to the default: 1e-4/1e-5 is 2 to 8 times faster (7 to 8 times for 30 taxa) and changes the final lnL by 0.02 to 0.43;
 1e-2/1e-3 is 7 to 59 times faster and changes it by 0.9 to 3.6 (on lnL values of -4,700 to -47,000). The lnL is the only
-quantity compared here. **Not checked:** whether the fitted parameters, expected gains and losses and the per-site outputs move. The J3b bench
-reached the same conclusion on real gamma-class fits (outputs the same to three digits in less than half the iterations), but that does
-not cover this model with simulated data, so compare parameters before changing a default.
+quantity compared here. Fitted outputs were then compared with the default run (`compare_params.py`; branches flagged `fixed` are skipped; `results/compare.md`):
+
+| cell | tol | max d gain prob | max d loss prob | rel d expected gains | rel d expected losses | max d site lnL |
+|---|---|---|---|---|---|---|
+| 100 x 1000 | 1e-4 | 0.00000 | 0.00127 | 0.0000 | 0.0000 | 0.0005 |
+| 100 x 1000 | 1e-2 | 0.00004 | 0.00135 | 0.0000 | 0.0000 | 0.0046 |
+| 10 x 10000 | 1e-4 | 0.00007 | 0.00099 | 0.0004 | 0.0029 | 0.3118 |
+| 10 x 10000 | 1e-2 | 0.00039 | 0.00348 | 0.0020 | 0.0122 | 1.1817 |
+| 300 x 1000 | 1e-4 | 0.00000 | 0.00004 | 0.0000 | 0.0000 | 0.0003 |
+| 300 x 1000 | 1e-2 | 0.00002 | 0.00011 | 0.0000 | 0.0000 | 0.0018 |
+| 30 x 1000 | 1e-4 | 0.00001 | 0.00027 | 0.0000 | 0.0001 | 0.0010 |
+| 30 x 1000 | 1e-2 | 0.00012 | 0.00080 | 0.0003 | 0.0008 | 0.0095 |
+| 30 x 10000 | 1e-4 | 0.00001 | 0.00032 | 0.0000 | 0.0005 | 0.1002 |
+| 30 x 10000 | 1e-2 | 0.00008 | 0.00132 | 0.0005 | 0.0034 | 0.6455 |
+
+At 1e-4/1e-5 no branch gain or loss probability moves by more than 0.0013, expected gains and losses by more than 0.3 %, and the
+largest per-site log-likelihood change is 0.31 (10 taxa x 10,000 sites; at most 0.1 in the other cells). At 1e-2/1e-3 loss probabilities move up to 0.0035,
+expected losses up to 1.2 % and a site's log-likelihood up to 1.2. So 1e-4/1e-5 reproduces the default to about three digits in 2 to 8 times
+less time, and 1e-2/1e-3 is a quick-look setting. Still unchecked: gamma-class and free-level fits on this data (J3b covers gamma on real data), and whether a looser default
+changes the golden examples and L1/V1 tests, which pin tight convergence; so the default (1e-6/1e-7) is **not** changed here. Recommended: document
+`--ml-tol 1e-4 --ml-param-tol 1e-5` as the setting for large matrices, and decide on the default separately.
 
 **What it means for the paper.** The likelihood's cost is a convergence-criterion choice, not a size barrier: a looser
 `--ml-tol` makes 30 taxa x 10,000 sites take 12.8 s instead of 104 s. The 30 x 100,000 and 100 x 100,000 cells were not rerun, so no speed
