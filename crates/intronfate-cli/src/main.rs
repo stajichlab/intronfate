@@ -2267,6 +2267,14 @@ fn score_matrix(m: &SiteMatrix, dir: &Path, o: &ScoreOpts, verbose: u8) -> Resul
                 fit.iterations
             );
         }
+        let classes = o.ml.categories > 1
+            || o.ml.gain_categories > 1
+            || o.ml.loss_categories > 1
+            || o.ml.gain_levels > 1
+            || o.ml.loss_levels > 1;
+        if let Some(hint) = slow_fit_hint(fit.iterations, o.ml.tol, o.ml.param_tol, classes) {
+            eprintln!("{hint}");
+        }
         let boot = if o.ml.bootstrap > 0 {
             Some(
                 intronfate_core::likelihood::bootstrap(
@@ -2491,6 +2499,27 @@ fn resolve_methods(requested: &[String]) -> Result<Vec<Method>> {
         }
     }
     Ok(out)
+}
+
+/// EM iterations above which a constant-rate fit at the default tolerance is worth a hint (bench B3: thousands of iterations, almost all
+/// of the run time, for 1e-4 / 1e-5 giving the same fit to about three digits in 2 to 8 times less time).
+const SLOW_FIT_ITERATIONS: usize = 5_000;
+
+/// A one-line note for a slow likelihood fit, or `None`. Only for constant-rate fits still at the default tolerances: with rate classes the
+/// looser pair is already the default (bench J3b) and going below it stops too early, and a user who set a tolerance has chosen.
+fn slow_fit_hint(
+    iterations: usize,
+    tol: f64,
+    param_tol: f64,
+    rate_classes: bool,
+) -> Option<String> {
+    if rate_classes || iterations <= SLOW_FIT_ITERATIONS || tol != 1e-6 || param_tol != 1e-7 {
+        return None;
+    }
+    Some(format!(
+        "note: likelihood: the fit took {iterations} EM iterations; for large matrices `--ml-tol 1e-4 --ml-param-tol 1e-5` is usually 2 to 8 times faster \
+         with branch probabilities within about 0.002 (docs/USAGE.md, bench/B3)"
+    ))
 }
 
 /// Per-tip annotation error for `-m likelihood` from a TSV (`taxon`, `sensitivity`, and `false_rate` or `precision`).
@@ -2850,6 +2879,29 @@ mod tests {
         assert_eq!(resolve_tol(Some(1e-8), None, [4, 1, 1]), (1e-8, 1e-6));
         assert_eq!(resolve_tol(None, Some(1e-9), [4, 1, 1]), (1e-5, 1e-9));
         assert_eq!(resolve_tol(Some(1e-3), Some(1e-4), [1, 1, 1]), (1e-3, 1e-4));
+    }
+
+    #[test]
+    fn slow_fit_hint_only_for_slow_constant_rate_fits_at_default_tolerances() {
+        use super::{slow_fit_hint, SLOW_FIT_ITERATIONS};
+        let hint = slow_fit_hint(SLOW_FIT_ITERATIONS + 1, 1e-6, 1e-7, false).unwrap();
+        assert!(hint.contains("--ml-tol 1e-4 --ml-param-tol 1e-5") && hint.contains("5001"));
+        assert!(
+            slow_fit_hint(SLOW_FIT_ITERATIONS, 1e-6, 1e-7, false).is_none(),
+            "not slow enough"
+        );
+        assert!(
+            slow_fit_hint(20_000, 1e-6, 1e-7, true).is_none(),
+            "rate classes keep their own defaults"
+        );
+        assert!(
+            slow_fit_hint(20_000, 1e-4, 1e-5, false).is_none(),
+            "the user already loosened it"
+        );
+        assert!(
+            slow_fit_hint(20_000, 1e-8, 1e-7, false).is_none(),
+            "a user-set tolerance"
+        );
     }
 
     use super::*;
