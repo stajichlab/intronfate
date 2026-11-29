@@ -62,3 +62,11 @@ changes the golden examples and L1/V1 tests, which pin tight convergence; so the
 **What it means for the paper.** The likelihood's cost is a convergence-criterion choice, not a size barrier: a looser
 `--ml-tol` makes 30 taxa x 10,000 sites take 12.8 s instead of 104 s. The 30 x 100,000 and 100 x 100,000 cells were not rerun, so no speed
 is claimed for them. Cheaper still would be a parallel E-step across sites (not implemented; the per-site likelihoods are independent).
+
+## Trial: change the constant-rate default to 1e-4/1e-5 (not adopted; job 32556006, branch `exp/ml-tol-default`, not pushed)
+
+One line in `resolve_tol` (`crates/intronfate-cli/src/main.rs`). `cargo test --workspace --release --no-fail-fast` and `scripts/test_doc_samples.py`: **one failure**, the
+unit test `tolerances_loosen_only_with_rate_classes_and_never_override_the_user`, which pins the old default. Everything else passed, including the 250
+CLI end-to-end tests (golden outputs of every example) and the 50 core unit tests; the ignored MALIN agreement tests (L1, V1) were not run (they need MALIN's
+licensed files and set their own tolerances). So the change is small in code, but it would change every constant-rate likelihood output a little (lnL by up to 0.4 here),
+so the default is left at 1e-6/1e-7 until the owner decides; if adopted: update that test, USAGE §11 (default and the large-matrix note), OUTPUTS if any sample shows `ml_iterations`, and rerun L1.
