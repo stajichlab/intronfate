@@ -1581,6 +1581,65 @@ fn likelihood_writes_its_tables_and_reads_error_rates() {
     a.extend(["--ml-never-seen".into(), "sometimes".into()]);
     assert!(!run_s(&a).status.success());
 
+    // the optimiser, the gain <= loss bound and the carrier threshold (Csűrös 2026-inspired options)
+    let out = w.join("bfgs_bound");
+    let mut a = base(&out);
+    a.extend([
+        "--ml-optimizer".into(),
+        "bfgs".into(),
+        "--ml-gain-le-loss".into(),
+        "--ml-max-iter".into(),
+        "300".into(),
+    ]);
+    let o = run_s(&a);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(summary_has(&out.join("family.aln"), "ml_optimizer\tbfgs"));
+    assert!(summary_has(
+        &out.join("family.aln"),
+        "ml_gain_le_loss\ttrue"
+    ));
+    let branches = fs::read_to_string(out.join("family.aln/likelihood_branches.tsv")).unwrap();
+    let head: Vec<&str> = branches.lines().next().unwrap().split('\t').collect();
+    let (ig, il) = (
+        head.iter().position(|h| *h == "gain_prob").unwrap(),
+        head.iter().position(|h| *h == "loss_prob").unwrap(),
+    );
+    for line in branches.lines().skip(1) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let (g, l): (f64, f64) = (f[ig].parse().unwrap(), f[il].parse().unwrap());
+        assert!(g <= l + 1e-9 || l == 0.0, "gain above loss: {line}");
+    }
+    for bad in [["--ml-optimizer", "newton"], ["--ml-min-carriers", "3"]] {
+        let mut a = base(&w.join("opt_bad"));
+        a.extend(bad.iter().map(|x| x.to_string()));
+        assert!(!run_s(&a).status.success(), "{bad:?}");
+    }
+    let mut a = base(&w.join("bfgs_classes"));
+    a.extend([
+        "--ml-optimizer".into(),
+        "bfgs".into(),
+        "--ml-rate-categories".into(),
+        "2".into(),
+    ]);
+    let o = run_s(&a);
+    assert!(
+        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("rate classes"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let mut a = base(&w.join("origins_k2"));
+    a.extend([
+        "--ml-min-carriers".into(),
+        "2".into(),
+        "--ml-origins".into(),
+    ]);
+    let o = run_s(&a);
+    assert!(
+        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("--ml-origins"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+
     // convergent-insertion evidence: extra columns whose three probabilities sum to one
     let out = w.join("origins");
     let mut a = base(&out);

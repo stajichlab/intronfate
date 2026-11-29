@@ -291,6 +291,32 @@ pub struct FitOptions {
     pub never_seen: NeverSeen,
     /// Print one line per acceleration cycle to stderr (log-likelihood, shape, time in E- and M-steps).
     pub trace: bool,
+    /// Which optimiser runs the fit (see [`Optimizer`]).
+    pub optimizer: Optimizer,
+    /// Keep every branch's gain probability at or below its loss probability (`gain[v] <= loss[v]`). Off by default.
+    ///
+    /// Csűrös (2026) restricts gain and duplication rates to be bounded by the loss rate. For introns it matters on terminal branches:
+    /// a lone intron is either a real gain or a false intron, and nothing in one genome tells them apart, so an unbounded gain rate
+    /// can absorb annotation noise. The bound is exact in both optimisers (closed form in the EM step, a reparametrisation in BFGS).
+    pub gain_le_loss: bool,
+    /// Condition each position on at least this many genomes showing an intron (1 or 2). The default 1 is the usual ascertainment:
+    /// a position is in the matrix because some genome shows it. With 2, positions seen in one genome only are treated as not
+    /// observed (as `--min-taxa 2` removes them) and the likelihood divides by the probability of two or more, so the fit is not
+    /// biased by data that were filtered but modelled as if they had not been. Costs one extra pass per observable genome for the
+    /// unseen part; not combined with soft evidence.
+    pub min_carriers: usize,
+}
+
+/// The optimiser of the fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Optimizer {
+    /// Accelerated EM (SQUAREM). The default; handles every model option.
+    #[default]
+    Em,
+    /// BFGS on the logit scale with the exact gradient (the gradient comes free from the E-step's expected counts: Fisher's
+    /// identity). Needs no rate classes (`categories`, `gain_categories`, `loss_categories` and free levels all 1). Much faster than
+    /// EM along the flat gain/root ridge that annotation error creates, where EM needs thousands of steps.
+    Bfgs,
 }
 
 impl Default for FitOptions {
@@ -311,6 +337,9 @@ impl Default for FitOptions {
             free_root_branch: false,
             never_seen: NeverSeen::PerPattern,
             trace: false,
+            optimizer: Optimizer::Em,
+            gain_le_loss: false,
+            min_carriers: 1,
         }
     }
 }
@@ -692,6 +721,8 @@ struct Ctx<'a> {
     tip_of: Vec<Option<usize>>,
     err: &'a ErrorRates,
     never_seen: NeverSeen,
+    /// A position is in the data only if at least this many genomes show an intron (1 or 2).
+    min_carriers: usize,
 }
 
 /// How the positions that were never seen (no intron at any observed genome) are modelled.
@@ -723,7 +754,31 @@ impl<'a> Ctx<'a> {
             tip_of,
             err,
             never_seen,
+            min_carriers: 1,
         }
+    }
+
+    /// The same with positions conditioned on at least `k` genomes showing an intron.
+    fn with_carriers(mut self, k: usize) -> Self {
+        self.min_carriers = k;
+        self
+    }
+
+    /// The columns that make up "this position would not have been in the data": nobody shows an intron (and, when `min_carriers` is
+    /// 2, exactly one observable genome does). Their probabilities add up to `Z`.
+    fn unseen_set(&self, col: &[u8]) -> Vec<Vec<u8>> {
+        let base = self.phantom_of(col);
+        let mut set = vec![base.clone()];
+        if self.min_carriers >= 2 {
+            for i in 0..col.len() {
+                if self.never_seen == NeverSeen::Global || col[i] != MISSING {
+                    let mut b = base.clone();
+                    b[i] = PRESENT;
+                    set.push(b);
+                }
+            }
+        }
+        set
     }
 
     /// The "nobody shows an intron" column that goes with `col`.
@@ -1147,12 +1202,17 @@ fn column_terms(
     col: &[u8],
     w: &mut Work,
 ) -> (f64, f64, (f64, f64)) {
-    let ph = ctx.phantom_of(col);
+    let unseen = ctx.unseen_set(col);
     let mut w2 = Work::new(ctx.tree.len());
     let lk: Vec<f64> = cs.iter().map(|c| ctx.upward(c, col, w)).collect();
     let z = cs
         .iter()
-        .map(|c| c.w * ctx.upward(c, &ph, &mut w2).exp())
+        .map(|c| {
+            c.w * unseen
+                .iter()
+                .map(|u| ctx.upward(c, u, &mut w2).exp())
+                .sum::<f64>()
+        })
         .sum::<f64>()
         .min(1.0 - 1e-9);
     let ws: Vec<f64> = cs.iter().map(|c| c.w).collect();
@@ -1203,12 +1263,15 @@ fn e_step(ctx: &Ctx, pats: &Patterns, p: &Params) -> Acc {
             for &k in chunk {
                 let col = &pats.columns[k];
                 let cnt = pats.counts[k];
-                let ph = ctx.phantom_of(col);
+                let unseen = ctx.unseen_set(col);
                 // a column of soft carriers keeps only the configurations in which it was seen: mixture minus the all-absent one
                 let soft = ctx.soft_none(col).map(|a| (a, phantom(col)));
                 for c in 0..kk {
                     lk[c] = ctx.upward(&cs[c], col, &mut w[c]);
-                    zk[c] = ctx.upward(&cs[c], &ph, &mut wp[c]).exp();
+                    zk[c] = unseen
+                        .iter()
+                        .map(|u| ctx.upward(&cs[c], u, &mut wp[c]).exp())
+                        .sum::<f64>();
                     if let Some((_, pp)) = &soft {
                         lq[c] = ctx.upward(&cs[c], pp, &mut wq[c]);
                     }
@@ -1240,11 +1303,15 @@ fn e_step(ctx: &Ctx, pats: &Patterns, p: &Params) -> Acc {
                             ctx.accumulate(&cs[c], c, pp, &mut wq[c], cnt * neg, true, &mut acc);
                         }
                     }
-                    let wt = cnt * scale * zk[c] * ws[c] / (1.0 - z);
-                    acc.class_w[c] += wt;
-                    if wt > 0.0 {
-                        ctx.accumulate(&cs[c], c, &ph, &mut wp[c], wt, false, &mut acc);
-                        acc.unobserved += wt;
+                    acc.class_w[c] += cnt * scale * zk[c] * ws[c] / (1.0 - z);
+                    for u in &unseen {
+                        // each configuration of the unseen set, weighted by its own probability
+                        let pu = ctx.upward(&cs[c], u, &mut wp[c]).exp();
+                        let wt = cnt * scale * pu * ws[c] / (1.0 - z);
+                        if wt > 0.0 {
+                            ctx.accumulate(&cs[c], c, u, &mut wp[c], wt, false, &mut acc);
+                            acc.unobserved += wt;
+                        }
                     }
                 }
                 acc.log_lik += cnt * (ln_l - (1.0 - z).ln());
@@ -1346,6 +1413,8 @@ struct ShapeFit {
     loss: bool,
     /// Free levels: their probabilities and multipliers.
     free: bool,
+    /// Keep `gain <= loss` on every branch.
+    gain_le_loss: bool,
 }
 
 /// Bounds of the multiplier of a free level.
@@ -1464,6 +1533,18 @@ fn m_step(acc: &Acc, p: &mut Params, free: &[NodeId], fit: ShapeFit) {
             if from1 > 0.0 {
                 p.loss[v] = (c[1][0] / from1).clamp(CLAMP, 1.0 - CLAMP);
             }
+            if fit.gain_le_loss && p.gain[v] > p.loss[v] {
+                // The expected complete-data log-likelihood of the branch is c01 ln g + c00 ln(1-g) + c10 ln l + c11 ln(1-l),
+                // concave in g and in l separately; where the unconstrained maximum has g > l the constrained maximum lies on g = l = t
+                // and t maximises (c01 + c10) ln t + (c00 + c11) ln(1-t).
+                let events = c[0][1] + c[1][0];
+                let all = from0 + from1;
+                if all > 0.0 {
+                    let t = (events / all).clamp(CLAMP, 1.0 - CLAMP);
+                    p.gain[v] = t;
+                    p.loss[v] = t;
+                }
+            }
         }
     } else {
         if fit.shared {
@@ -1497,7 +1578,9 @@ fn m_step(acc: &Acc, p: &mut Params, free: &[NodeId], fit: ShapeFit) {
                 q_branch(acc, v, &rates, g, l)
             };
             let (g0, l0) = (p.gain[v], p.loss[v]);
-            let (mut x, mut y) = (logit(g0 / (g0 + l0)), logit(g0 + l0));
+            // with the bound `gain <= loss` the gain share pi = g / (g + l) stays at or below one half, i.e. x = logit(pi) <= 0
+            let x_max = if fit.gain_le_loss { 0.0 } else { LOGIT_MAX };
+            let (mut x, mut y) = (logit(g0 / (g0 + l0)).min(x_max), logit(g0 + l0));
             let start = q(x, y);
             let mut best = start;
             // Newton steps on the 2 × 2 problem (finite differences), each kept only if it raises Q (step halving); where the
@@ -1519,7 +1602,7 @@ fn m_step(acc: &Acc, p: &mut Params, free: &[NodeId], fit: ShapeFit) {
                         ((-hyy * gx + hxy * gy) / det, (hxy * gx - hxx * gy) / det);
                     for _ in 0..30 {
                         let (nx, ny) = (
-                            (x + dx).clamp(-LOGIT_MAX, LOGIT_MAX),
+                            (x + dx).clamp(-LOGIT_MAX, x_max),
                             (y + dy).clamp(-LOGIT_MAX, LOGIT_MAX),
                         );
                         let fnew = q(nx, ny);
@@ -1535,7 +1618,7 @@ fn m_step(acc: &Acc, p: &mut Params, free: &[NodeId], fit: ShapeFit) {
                     }
                 }
                 if !moved {
-                    let (nx, fx) = golden_max(|t| q(t, y), -LOGIT_MAX, LOGIT_MAX);
+                    let (nx, fx) = golden_max(|t| q(t, y), -LOGIT_MAX, x_max);
                     if fx > best {
                         x = nx;
                         best = fx;
@@ -1785,6 +1868,11 @@ fn unpack(x: &[f64], free: &[NodeId], p: &mut Params, fit: ShapeFit) {
             at += 1;
         }
     }
+    if fit.gain_le_loss {
+        for &v in free {
+            p.gain[v] = p.gain[v].min(p.loss[v]);
+        }
+    }
     keep_below_one(p, free);
 }
 
@@ -1801,6 +1889,185 @@ fn keep_below_one(p: &mut Params, free: &[NodeId]) {
             p.loss[v] *= cap / s;
         }
     }
+}
+
+/// Largest change of any logit parameter in one BFGS step.
+const BFGS_MAX_STEP: f64 = 4.0;
+/// BFGS has converged when the largest component of the gradient, per position, is below this.
+const BFGS_GRAD_TOL: f64 = 1e-7;
+
+/// Fit by BFGS (quasi-Newton, dense inverse Hessian, backtracking line search with the Armijo condition) on the logit scale, for a
+/// model without rate classes.
+///
+/// The gradient is exact and costs nothing beyond the E-step that gives the log-likelihood: by Fisher's identity the gradient of the
+/// conditional log-likelihood is the gradient of the expected complete-data log-likelihood at the current parameters, and the expected
+/// counts `acc.n` and `acc.root` (observed and never-seen positions together, as in the M-step) are its sufficient statistics:
+/// `dℓ/dg = c01/g − c00/(1−g)`, `dℓ/dl = c10/l − c11/(1−l)`, `dℓ/dρ = r1/ρ − r0/(1−ρ)`. With `gain_le_loss`, the gain is
+/// `g = l · expit(a)` so the bound holds for every `a`.
+///
+/// Returns the parameters, the E-step at them, the number of E-steps used (one per function-and-gradient evaluation) and whether the
+/// gradient fell below [`BFGS_GRAD_TOL`] per position.
+fn bfgs_fit(
+    ctx: &Ctx,
+    pats: &Patterns,
+    start: &Params,
+    free: &[NodeId],
+    opt: &FitOptions,
+    n_pos: f64,
+) -> (Params, Acc, usize, bool) {
+    let k = free.len();
+    let n = 2 * k + 1;
+    let cons = opt.gain_le_loss;
+    let to_params = |x: &[f64]| -> Params {
+        let mut p = start.clone();
+        for (j, &v) in free.iter().enumerate() {
+            let l = expit(x[k + j]);
+            let a = expit(x[j]);
+            p.gain[v] = (if cons { l * a } else { a }).clamp(CLAMP, 1.0 - CLAMP);
+            p.loss[v] = l.clamp(CLAMP, 1.0 - CLAMP);
+        }
+        p.root_present = expit(x[2 * k]).clamp(CLAMP, 1.0 - CLAMP);
+        p
+    };
+    // minimise F = -lnL; returns (F, dF/dx, E-step)
+    let eval = |x: &[f64]| -> (f64, Vec<f64>, Acc) {
+        let p = to_params(x);
+        let acc = e_step(ctx, pats, &p);
+        let mut g = vec![0.0; n];
+        for (j, &v) in free.iter().enumerate() {
+            let c = acc.n[0][v];
+            let (gv, lv) = (p.gain[v], p.loss[v]);
+            let lg = c[0][1] / gv - c[0][0] / (1.0 - gv);
+            let ll = c[1][0] / lv - c[1][1] / (1.0 - lv);
+            if cons {
+                let a = expit(x[j]);
+                g[j] = lg * gv * (1.0 - a);
+                g[k + j] = ll * lv * (1.0 - lv) + lg * gv * (1.0 - lv);
+            } else {
+                g[j] = lg * gv * (1.0 - gv);
+                g[k + j] = ll * lv * (1.0 - lv);
+            }
+        }
+        let rho = p.root_present;
+        g[2 * k] = acc.root[1] * (1.0 - rho) - acc.root[0] * rho;
+        (-acc.log_lik, g.iter().map(|v| -v).collect(), acc)
+    };
+    let mut x = vec![0.0; n];
+    for (j, &v) in free.iter().enumerate() {
+        let (g, l) = (start.gain[v], start.loss[v]);
+        let a = if cons { (g / l).min(1.0 - CLAMP) } else { g };
+        x[j] = logit(a.clamp(CLAMP, 1.0 - CLAMP)).clamp(-LOGIT_MAX, LOGIT_MAX);
+        x[k + j] = logit(l.clamp(CLAMP, 1.0 - CLAMP)).clamp(-LOGIT_MAX, LOGIT_MAX);
+    }
+    x[2 * k] = logit(start.root_present.clamp(CLAMP, 1.0 - CLAMP)).clamp(-LOGIT_MAX, LOGIT_MAX);
+    let (mut f, mut g, mut acc) = eval(&x);
+    let mut iterations = 1usize;
+    let mut h = vec![0.0; n * n];
+    let identity = |h: &mut Vec<f64>| {
+        h.iter_mut().for_each(|v| *v = 0.0);
+        for i in 0..n {
+            h[i * n + i] = 1.0;
+        }
+    };
+    identity(&mut h);
+    let mut h_is_identity = true;
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let mut converged = false;
+    let mut cycles = 0usize;
+    loop {
+        let gmax = g.iter().fold(0.0f64, |m, v| m.max(v.abs())) / n_pos;
+        if gmax < BFGS_GRAD_TOL {
+            converged = true;
+            break;
+        }
+        if iterations >= opt.max_iter {
+            break;
+        }
+        let mut d: Vec<f64> = (0..n).map(|i| -dot(&h[i * n..(i + 1) * n], &g)).collect();
+        let mut slope = dot(&g, &d);
+        if slope >= 0.0 {
+            identity(&mut h);
+            h_is_identity = true;
+            d = g.iter().map(|v| -v).collect();
+            slope = -dot(&g, &g);
+        }
+        let dmax = d.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let mut t = if dmax > BFGS_MAX_STEP {
+            BFGS_MAX_STEP / dmax
+        } else {
+            1.0
+        };
+        let mut accepted = None;
+        for _ in 0..40 {
+            if iterations >= opt.max_iter {
+                break;
+            }
+            let xn: Vec<f64> = x
+                .iter()
+                .zip(&d)
+                .map(|(a, b)| (a + t * b).clamp(-LOGIT_MAX, LOGIT_MAX))
+                .collect();
+            let (fnew, gnew, accn) = eval(&xn);
+            iterations += 1;
+            if fnew.is_finite() && fnew <= f + 1e-4 * t * slope {
+                accepted = Some((xn, fnew, gnew, accn));
+                break;
+            }
+            t *= 0.5;
+        }
+        let Some((xn, fnew, gnew, accn)) = accepted else {
+            if !h_is_identity && iterations < opt.max_iter {
+                // the quasi-Newton direction failed: forget the curvature and take a steepest-descent step
+                identity(&mut h);
+                h_is_identity = true;
+                continue;
+            }
+            converged = gmax < 1e-5;
+            break;
+        };
+        let s: Vec<f64> = xn.iter().zip(&x).map(|(a, b)| a - b).collect();
+        let y: Vec<f64> = gnew.iter().zip(&g).map(|(a, b)| a - b).collect();
+        let sy = dot(&s, &y);
+        let df = f - fnew;
+        let dx = s.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if sy > 1e-12 * dot(&s, &s).sqrt() * dot(&y, &y).sqrt() {
+            if h_is_identity {
+                // the usual initial scaling of the inverse Hessian after the first step
+                let sc = sy / dot(&y, &y);
+                identity(&mut h);
+                h.iter_mut().for_each(|v| *v *= sc);
+                h_is_identity = false;
+            }
+            let rho = 1.0 / sy;
+            let hy: Vec<f64> = (0..n).map(|i| dot(&h[i * n..(i + 1) * n], &y)).collect();
+            let yhy = dot(&y, &hy);
+            let c = (1.0 + rho * yhy) * rho;
+            for i in 0..n {
+                for j in 0..n {
+                    h[i * n + j] += c * s[i] * s[j] - rho * (hy[i] * s[j] + s[i] * hy[j]);
+                }
+            }
+        }
+        x = xn;
+        f = fnew;
+        g = gnew;
+        acc = accn;
+        cycles += 1;
+        if opt.trace {
+            eprintln!(
+                "likelihood: BFGS E-steps {iterations:>6}  lnL {:.6}  |grad|/N {:.3e}  dlnL {df:.3e}  dx {dx:.3e}",
+                -f,
+                g.iter().fold(0.0f64, |m, v| m.max(v.abs())) / n_pos
+            );
+        }
+        let gnow = g.iter().fold(0.0f64, |m, v| m.max(v.abs())) / n_pos;
+        if df < opt.tol && dx < opt.param_tol && gnow < 1e-5 {
+            converged = true;
+            break;
+        }
+    }
+    let _ = cycles;
+    (to_params(&x), acc, iterations, converged)
 }
 
 /// Fit the model by EM (accelerated with SQUAREM, Varadhan & Roland 2008, and never accepting a step that lowers the
@@ -1950,7 +2217,38 @@ fn fit_once(
             "node {v} has a single child; only the product of its two branches is identifiable (remove unary nodes from the tree)"
         ));
     }
-    let ctx = Ctx::with(data, err, opt.never_seen);
+    if !(1..=2).contains(&opt.min_carriers) {
+        return Err(format!(
+            "min_carriers {}; use 1 (a position is seen when one genome shows an intron) or 2",
+            opt.min_carriers
+        ));
+    }
+    if opt.min_carriers >= 2 {
+        // positions with fewer carriers have probability zero under the model: they must be removed first (`--min-taxa`)
+        let mut few = 0usize;
+        for ch in &data.characters {
+            let mut carriers = 0usize;
+            for &c in &ch.states {
+                match c {
+                    PRESENT => carriers += 1,
+                    ABSENT | MISSING => {}
+                    _ => {
+                        return Err("min_carriers 2 cannot be combined with soft evidence (--ml-soft-evidence)".into());
+                    }
+                }
+            }
+            if carriers < opt.min_carriers {
+                few += 1;
+            }
+        }
+        if few > 0 {
+            return Err(format!(
+                "{few} position(s) are shown by fewer than {} genomes; with min_carriers {} they are not part of the model: remove them first (--min-taxa {})",
+                opt.min_carriers, opt.min_carriers, opt.min_carriers
+            ));
+        }
+    }
+    let ctx = Ctx::with(data, err, opt.never_seen).with_carriers(opt.min_carriers);
     let pats = compress(data);
     let has_data = nodes_with_data(data);
     let informative = data.tips.iter().filter(|&&t| has_data[t]).count();
@@ -1999,6 +2297,7 @@ fn fit_once(
         gain: opt.gain_categories > 1 && opt.gain_shape.is_none(),
         loss: opt.loss_categories > 1 && opt.loss_shape.is_none(),
         free: free_levels,
+        gain_le_loss: opt.gain_le_loss,
     };
     let fixed = fixed_branches_with(data, !opt.free_root_branch);
     let free: Vec<NodeId> = (0..tree.len())
@@ -2008,6 +2307,11 @@ fn fit_once(
         if tree.parent(v).is_some() && !free.contains(&v) {
             p.gain[v] = CLAMP;
             p.loss[v] = CLAMP;
+        }
+    }
+    if opt.gain_le_loss {
+        for &v in &free {
+            p.gain[v] = p.gain[v].min(p.loss[v]);
         }
     }
     keep_below_one(&mut p, &free);
@@ -2033,9 +2337,29 @@ fn fit_once(
     };
     let mut iterations = 0usize;
     let mut converged = false;
-    let (mut p1, mut acc0) = em(&p);
-    iterations += 1;
-    while iterations < opt.max_iter {
+    let use_bfgs = opt.optimizer == Optimizer::Bfgs;
+    let mut bfgs_acc = None;
+    if use_bfgs {
+        if p.rates.n_classes() > 1 {
+            return Err(
+                "the BFGS optimiser needs a model without rate classes (its gradient is the E-step's expected counts, which cover branch probabilities and the root only); use --ml-optimizer em with rate classes".into(),
+            );
+        }
+        let n_pos = data.characters.len() as f64;
+        let (pb, ab, itb, cb) = bfgs_fit(&ctx, &pats, &p, &free, opt, n_pos);
+        p = pb;
+        iterations = itb;
+        converged = cb;
+        bfgs_acc = Some(ab);
+    }
+    let (mut p1, mut acc0) = match bfgs_acc {
+        Some(a) => (p.clone(), a),
+        None => {
+            iterations += 1;
+            em(&p)
+        }
+    };
+    while !use_bfgs && iterations < opt.max_iter {
         if opt.max_iter - iterations < CYCLE_MAX_E_STEPS {
             // Not enough budget left for a whole SQUAREM cycle: finish with plain EM steps, one E-step each, so that the limit is exact.
             let acc1 = timed_e(&p1);
@@ -4752,6 +5076,453 @@ mod tests {
                 ..Default::default()
             };
             assert!(fit(&d, &err, &o).is_err(), "{k} {a:?}");
+        }
+    }
+    // ---- Csűrös (2026)-inspired additions: min_carriers, gain <= loss, BFGS ----------------------------------------------------
+
+    /// Conditional log-likelihood with positions conditioned on at least `k` carriers (the public functions use `k = 1`).
+    fn total_ll(d: &ScoringData, err: &ErrorRates, p: &Params, k: usize) -> f64 {
+        let ctx = Ctx::new(d, err).with_carriers(k);
+        let mut w = Work::new(d.tree.len());
+        let (cs, rates) = (cats(p), class_factors(&p.rates));
+        d.characters
+            .iter()
+            .map(|ch| column_terms(&ctx, &cs, &rates, &ch.states, &mut w).0)
+            .sum()
+    }
+
+    fn five_tip_truth(t: &Tree) -> Params {
+        let mut truth = Params::uniform(t, 0.05, 0.15, 0.7);
+        let c = t.tip_index("C").unwrap();
+        truth.loss[c] = 0.35;
+        truth.gain[c] = 0.12;
+        let f = fixed_root_branch(t).unwrap();
+        truth.gain[f] = CLAMP;
+        truth.loss[f] = CLAMP;
+        truth
+    }
+
+    #[test]
+    fn min_carriers_two_conditional_probabilities_sum_to_one() {
+        let d = data(NWK, &[&[1, 1, 0, 0, 0]]);
+        let err = some_errors();
+        let p = some_params(&d.tree);
+        let mut w = Work::new(d.tree.len());
+        for never in [NeverSeen::PerPattern, NeverSeen::Global] {
+            let ctx = Ctx::with(&d, &err, never).with_carriers(2);
+            let mut total = 0.0;
+            for mask in 0u32..32 {
+                if mask.count_ones() < 2 {
+                    continue;
+                }
+                let col: Vec<u8> = (0..5).map(|i| ((mask >> i) & 1) as u8).collect();
+                total += column_terms(&ctx, &cats(&p), &[(1.0, 1.0)], &col, &mut w)
+                    .0
+                    .exp();
+            }
+            assert!((total - 1.0).abs() < 1e-12, "{never:?}: {total}");
+        }
+        // with a missing cell, the patterns over the other four cells with two or more carriers sum to one (per-pattern form)
+        let ctx = Ctx::new(&d, &err).with_carriers(2);
+        let mut total = 0.0;
+        for mask in 0u32..16 {
+            if mask.count_ones() < 2 {
+                continue;
+            }
+            let mut col: Vec<u8> = (0..4).map(|i| ((mask >> i) & 1) as u8).collect();
+            col.insert(2, MISSING);
+            total += column_terms(&ctx, &cats(&p), &[(1.0, 1.0)], &col, &mut w)
+                .0
+                .exp();
+        }
+        assert!((total - 1.0).abs() < 1e-12, "{total}");
+        // and two rate classes
+        let mut p2 = p.clone();
+        p2.rates = Rates::shared(2, 0.7);
+        let mut total = 0.0;
+        for mask in 0u32..32 {
+            if mask.count_ones() < 2 {
+                continue;
+            }
+            let col: Vec<u8> = (0..5).map(|i| ((mask >> i) & 1) as u8).collect();
+            let ctx = Ctx::new(&d, &err).with_carriers(2);
+            let rates = class_factors(&p2.rates);
+            total += column_terms(&ctx, &cats(&p2), &rates, &col, &mut w).0.exp();
+        }
+        assert!((total - 1.0).abs() < 1e-12, "{total}");
+    }
+
+    #[test]
+    fn min_carriers_two_fit_is_a_stationary_point_and_beats_the_one_carrier_model_on_filtered_data()
+    {
+        let t = tree(NWK);
+        let truth = five_tip_truth(&t);
+        let err = ErrorRates::none(5);
+        let cols: Vec<Vec<u8>> = simulate(&t, &truth, &err, 40_000, 11)
+            .into_iter()
+            .filter(|c| c.iter().filter(|&&x| x == PRESENT).count() >= 2)
+            .collect();
+        let d = sim_data(NWK, cols);
+        let o2 = FitOptions {
+            min_carriers: 2,
+            ..Default::default()
+        };
+        let r2 = fit(&d, &err, &o2).unwrap();
+        assert!(r2.converged, "{} E-steps", r2.iterations);
+        let base = total_ll(&d, &err, &r2.params, 2);
+        assert!(
+            (base - r2.log_lik).abs() < 1e-6 * base.abs(),
+            "{base} vs {}",
+            r2.log_lik
+        );
+        let f = fixed_root_branch(&t).unwrap();
+        for v in 0..t.len() {
+            if t.parent(v).is_none() || v == f {
+                continue;
+            }
+            for h in [1e-4, -1e-4] {
+                for which in [0, 1] {
+                    let mut q = r2.params.clone();
+                    if which == 0 {
+                        q.gain[v] += h
+                    } else {
+                        q.loss[v] += h
+                    }
+                    assert!(
+                        total_ll(&d, &err, &q, 2) <= base + 1e-6,
+                        "moving node {v} ({which}) by {h} improves the fit"
+                    );
+                }
+            }
+        }
+        // The data were filtered to >= 2 carriers. Modelling them as if only >= 1 had been required puts the removed singletons
+        // among the never-seen positions' complement and biases the terminal gains; the matching model is closer to the truth.
+        let r1 = fit(&d, &err, &FitOptions::default()).unwrap();
+        let tip_err = |r: &FitResult| -> f64 {
+            t.tips()
+                .iter()
+                .map(|&v| (r.params.gain[v] - truth.gain[v]).abs())
+                .sum()
+        };
+        eprintln!(
+            "terminal gain error: 2 carriers {:.4}, 1 carrier {:.4}",
+            tip_err(&r2),
+            tip_err(&r1)
+        );
+        assert!(
+            tip_err(&r2) < tip_err(&r1),
+            "terminal gain error {:.4} (2 carriers) vs {:.4} (1 carrier)",
+            tip_err(&r2),
+            tip_err(&r1)
+        );
+        assert!(r2.unobserved_positions.is_finite() && r2.unobserved_positions > 0.0);
+    }
+
+    #[test]
+    fn min_carriers_is_checked() {
+        let err = ErrorRates::none(5);
+        let one = data(NWK, &[&[1, 0, 0, 0, 0], &[1, 1, 0, 0, 0], &[0, 1, 1, 0, 0]]);
+        let e = fit(
+            &one,
+            &err,
+            &FitOptions {
+                min_carriers: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("--min-taxa 2"), "{e}");
+        for k in [0usize, 3] {
+            let e = fit(
+                &one,
+                &err,
+                &FitOptions {
+                    min_carriers: k,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert!(e.contains("min_carriers"), "{e}");
+        }
+    }
+
+    #[test]
+    fn bfgs_reaches_the_em_optimum_with_fewer_e_steps_and_stops_there() {
+        let t = tree(NWK);
+        let truth = five_tip_truth(&t);
+        let err = some_errors();
+        let d = sim_data(NWK, simulate(&t, &truth, &err, 60_000, 7));
+        let em = fit(&d, &err, &FitOptions::default()).unwrap();
+        assert!(em.converged);
+        let bf = fit(
+            &d,
+            &err,
+            &FitOptions {
+                optimizer: Optimizer::Bfgs,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(bf.converged, "{} E-steps", bf.iterations);
+        // EM stops at a log-likelihood tolerance, so BFGS can only be better, and by a hair
+        assert!(
+            bf.log_lik >= em.log_lik - 1e-6,
+            "{} vs {}",
+            bf.log_lik,
+            em.log_lik
+        );
+        assert!(
+            bf.log_lik - em.log_lik < 1e-2,
+            "{} vs {}",
+            bf.log_lik,
+            em.log_lik
+        );
+        assert!(
+            bf.iterations < em.iterations,
+            "BFGS {} E-steps, EM {}",
+            bf.iterations,
+            em.iterations
+        );
+        // the expected events agree
+        for v in 0..t.len() {
+            if t.parent(v).is_none() {
+                continue;
+            }
+            assert!(
+                (bf.nodes[v].expected_losses - em.nodes[v].expected_losses).abs()
+                    < 0.02 * em.nodes[v].expected_losses + 5.0,
+                "losses {v}"
+            );
+        }
+        // the reported log-likelihood is the likelihood of the reported parameters
+        assert!((total_ll(&d, &err, &bf.params, 1) - bf.log_lik).abs() < 1e-6 * bf.log_lik.abs());
+        // started at a very tight EM optimum the gradient is already zero: a handful of evaluations
+        let tight = fit(
+            &d,
+            &err,
+            &FitOptions {
+                max_iter: 400_000,
+                tol: 1e-12,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let again = fit(
+            &d,
+            &err,
+            &FitOptions {
+                optimizer: Optimizer::Bfgs,
+                init: Some(tight.params.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(again.converged);
+        assert!(
+            again.iterations <= 12,
+            "{} E-steps from the optimum",
+            again.iterations
+        );
+        assert!((again.log_lik - tight.log_lik).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bfgs_respects_the_e_step_limit_and_refuses_rate_classes() {
+        let t = tree(NWK);
+        let err = some_errors();
+        let d = sim_data(NWK, simulate(&t, &five_tip_truth(&t), &err, 5_000, 3));
+        let r = fit(
+            &d,
+            &err,
+            &FitOptions {
+                optimizer: Optimizer::Bfgs,
+                max_iter: 7,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(r.iterations <= 7 && !r.converged, "{}", r.iterations);
+        let e = fit(
+            &d,
+            &err,
+            &FitOptions {
+                optimizer: Optimizer::Bfgs,
+                categories: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("rate classes"), "{e}");
+    }
+
+    #[test]
+    fn bfgs_with_two_carriers_matches_em() {
+        let t = tree(NWK);
+        let truth = five_tip_truth(&t);
+        let err = ErrorRates::none(5);
+        let cols: Vec<Vec<u8>> = simulate(&t, &truth, &err, 60_000, 21)
+            .into_iter()
+            .filter(|c| c.iter().filter(|&&x| x == PRESENT).count() >= 2)
+            .collect();
+        let d = sim_data(NWK, cols);
+        let base = FitOptions {
+            min_carriers: 2,
+            ..Default::default()
+        };
+        let em = fit(&d, &err, &base).unwrap();
+        let bf = fit(
+            &d,
+            &err,
+            &FitOptions {
+                optimizer: Optimizer::Bfgs,
+                ..base
+            },
+        )
+        .unwrap();
+        assert!(bf.converged && em.converged);
+        assert!(
+            (bf.log_lik - em.log_lik).abs() < 1e-2,
+            "{} vs {}",
+            bf.log_lik,
+            em.log_lik
+        );
+    }
+
+    /// Terminal gains above the loss rate: the unconstrained fit uses them, the bounded fit cannot.
+    fn gain_heavy_data() -> (ScoringData, ErrorRates, Tree) {
+        let t = tree(NWK);
+        let mut truth = five_tip_truth(&t);
+        for name in ["A", "B"] {
+            let v = t.tip_index(name).unwrap();
+            truth.gain[v] = 0.25;
+            truth.loss[v] = 0.05;
+        }
+        let err = ErrorRates::none(5);
+        let d = sim_data(NWK, simulate(&t, &truth, &err, 40_000, 5));
+        (d, err, t)
+    }
+
+    #[test]
+    fn gain_le_loss_holds_in_both_optimisers_and_costs_likelihood_only_where_it_binds() {
+        let (d, err, t) = gain_heavy_data();
+        let free = fit(&d, &err, &FitOptions::default()).unwrap();
+        let tips = t.tips();
+        assert!(
+            tips.iter()
+                .any(|&v| free.params.gain[v] > free.params.loss[v] + 0.01),
+            "the data should push a terminal gain above its loss"
+        );
+        let em = fit(
+            &d,
+            &err,
+            &FitOptions {
+                gain_le_loss: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bf = fit(
+            &d,
+            &err,
+            &FitOptions {
+                gain_le_loss: true,
+                optimizer: Optimizer::Bfgs,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for r in [&em, &bf] {
+            for v in 0..t.len() {
+                if t.parent(v).is_some() {
+                    assert!(r.params.gain[v] <= r.params.loss[v] + 1e-12, "node {v}");
+                }
+            }
+            assert!(
+                r.log_lik <= free.log_lik + 1e-6,
+                "{} vs {}",
+                r.log_lik,
+                free.log_lik
+            );
+            assert!(r.log_lik < free.log_lik - 1.0, "the bound should bind here");
+        }
+        assert!(
+            (em.log_lik - bf.log_lik).abs() < 1e-2,
+            "{} vs {}",
+            em.log_lik,
+            bf.log_lik
+        );
+        // EM with the bound never decreases the likelihood
+        let mut last = f64::NEG_INFINITY;
+        for it in [1, 2, 5, 10, 20, 40] {
+            let r = fit(
+                &d,
+                &err,
+                &FitOptions {
+                    max_iter: it,
+                    tol: 0.0,
+                    gain_le_loss: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                r.log_lik >= last - 1e-6,
+                "iteration {it}: {} < {last}",
+                r.log_lik
+            );
+            last = r.log_lik;
+        }
+    }
+
+    #[test]
+    fn gain_le_loss_changes_nothing_when_the_bound_is_not_active() {
+        let t = tree(NWK);
+        let err = some_errors();
+        let d = sim_data(NWK, simulate(&t, &five_tip_truth(&t), &err, 40_000, 9));
+        let free = fit(&d, &err, &FitOptions::default()).unwrap();
+        let bound = fit(
+            &d,
+            &err,
+            &FitOptions {
+                gain_le_loss: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for v in 0..t.len() {
+            if t.parent(v).is_some() {
+                assert!(
+                    free.params.gain[v] <= free.params.loss[v],
+                    "bound not active at {v}"
+                );
+            }
+        }
+        assert!(
+            (free.log_lik - bound.log_lik).abs() < 1e-4,
+            "{} vs {}",
+            free.log_lik,
+            bound.log_lik
+        );
+    }
+
+    #[test]
+    fn gain_le_loss_with_rate_classes_keeps_the_bound() {
+        let (d, err, t) = gain_heavy_data();
+        let r = fit(
+            &d,
+            &err,
+            &FitOptions {
+                categories: 2,
+                gain_le_loss: true,
+                max_iter: 400,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for v in 0..t.len() {
+            if t.parent(v).is_some() {
+                assert!(r.params.gain[v] <= r.params.loss[v] + 1e-9, "node {v}");
+            }
         }
     }
 }
