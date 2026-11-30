@@ -242,14 +242,14 @@ pub fn render_svg(
             if g > 0 {
                 let _ = write!(
                     s,
-                    r##"<text x="{x:.1}" y="{:.1}" text-anchor="middle" font-size="10" fill="#0a7d2c" font-weight="bold">+{g}</text>"##,
+                    r##"<text x="{x:.1}" y="{:.1}" text-anchor="middle" font-size="10" fill="#0a7d2c" font-weight="bold" stroke="#fff" stroke-width="3" paint-order="stroke">+{g}</text>"##,
                     y - if l > 0 { 10.0 } else { 0.0 }
                 );
             }
             if l > 0 {
                 let _ = write!(
                     s,
-                    r##"<text x="{x:.1}" y="{y:.1}" text-anchor="middle" font-size="10" fill="#c0392b" font-weight="bold">&#8722;{l}</text>"##
+                    r##"<text x="{x:.1}" y="{y:.1}" text-anchor="middle" font-size="10" fill="#c0392b" font-weight="bold" stroke="#fff" stroke-width="3" paint-order="stroke">&#8722;{l}</text>"##
                 );
             }
         }
