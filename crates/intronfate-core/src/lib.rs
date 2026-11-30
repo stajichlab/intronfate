@@ -73,6 +73,7 @@ pub mod malin;
 pub mod malin_fasta;
 pub mod matrix;
 pub mod model;
+pub mod plot;
 pub mod msa;
 pub mod project;
 pub mod report;

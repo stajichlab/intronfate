@@ -80,6 +80,8 @@ enum Command {
     Convert(ConvertArgs),
     /// Turn RNA-seq splice-junction read counts into soft evidence for the likelihood (`--ml-soft-evidence`).
     Junctions(JunctionsArgs),
+    /// Draw intron positions across taxa as an SVG (gene or matrix view), with Dollo gains and losses on the tree.
+    Plot(PlotArgs),
     /// Run the whole pipeline on a built-in toy dataset and print the tables.
     Demo(DemoArgs),
 }
@@ -619,6 +621,68 @@ struct JunctionsArgs {
 }
 
 #[derive(Args, Debug)]
+struct PlotArgs {
+    /// `matrix.tsv` of one alignment (or a combined matrix, with `--family`).
+    #[arg(long, value_name = "FILE")]
+    matrix: PathBuf,
+
+    /// Newick tree whose tips are matrix taxon names.
+    #[arg(long, short = 't', value_name = "FILE")]
+    tree: PathBuf,
+
+    /// Outgroup tip(s) used to root the tree, as in `score`.
+    #[arg(long = "outgroup", value_name = "NAME")]
+    outgroups: Vec<String>,
+
+    /// `gene` (x = alignment column, ticks coloured by phase) or `matrix` (presence/absence grid).
+    #[arg(long, default_value = "gene")]
+    style: String,
+
+    /// Combined matrix: the alignment to draw.
+    #[arg(long, value_name = "NAME")]
+    family: Option<String>,
+
+    /// Draw one site only (`<column>:<phase>`); the tree then shows that site's gain and loss branches.
+    #[arg(long, value_name = "SITE")]
+    site: Option<String>,
+
+    /// Skip the Dollo gain/loss marks on the tree.
+    #[arg(long)]
+    no_dollo: bool,
+
+    /// Figure title (default: the alignment name).
+    #[arg(long)]
+    title: Option<String>,
+
+    /// Output SVG file; `-` writes to standard output.
+    #[arg(long, short = 'o', default_value = "intron_plot.svg")]
+    out: PathBuf,
+}
+
+fn cmd_plot(a: &PlotArgs) -> Result<()> {
+    let style = intronfate_core::plot::Style::parse(&a.style)
+        .with_context(|| format!("--style must be `gene` or `matrix`, not `{}`", a.style))?;
+    let m = SiteMatrix::read_tsv(&a.matrix)?;
+    let tree = Tree::read(&a.tree).with_context(|| format!("tree {}", a.tree.display()))?;
+    let (data, _) = score::prepare(&m, &tree, &a.outgroups, 1)?;
+    let dollo = (!a.no_dollo).then(|| score::score_dollo(&data, false));
+    let opts = intronfate_core::plot::PlotOptions {
+        style,
+        family: a.family.clone(),
+        site: a.site.clone(),
+        title: a.title.clone(),
+    };
+    let svg = intronfate_core::plot::render_svg(&m, &data, dollo.as_ref(), &opts)?;
+    if a.out.as_os_str() == "-" {
+        print!("{svg}");
+    } else {
+        std::fs::write(&a.out, svg).with_context(|| format!("could not write {}", a.out.display()))?;
+        eprintln!("wrote {}", a.out.display());
+    }
+    Ok(())
+}
+
+#[derive(Args, Debug)]
 struct DemoArgs {
     #[arg(long, short = 'o', default_value = "intron_demo")]
     out_dir: PathBuf,
@@ -754,6 +818,12 @@ fn run(cli: Cli, out_given: bool) -> Result<()> {
                 bail!("--stdout applies to project, matrix, score and analyze; for junctions use `-o -`");
             }
             cmd_junctions(&a)
+        }
+        Command::Plot(a) => {
+            if table.is_some() {
+                bail!("--stdout applies to project, matrix, score and analyze; for plot use `-o -`");
+            }
+            cmd_plot(&a)
         }
         Command::Demo(a) => {
             if table.is_some() {

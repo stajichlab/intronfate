@@ -165,6 +165,23 @@ These names are used throughout the documentation. `-m` takes a comma-separated 
 
 Every column of these files is in [`OUTPUTS.md`](OUTPUTS.md); the models and their assumptions are in [`SPEC.md`](SPEC.md) §5.
 
+### Figures: `plot`
+
+`plot` draws one alignment's intron positions as an SVG, from a `matrix.tsv` and the species tree (nothing is recomputed except Dollo
+for the tree marks):
+
+```sh
+intronfate plot --matrix out/family/matrix.tsv -t tree.nwk --outgroup outgroup --style gene   -o family_gene.svg
+intronfate plot --matrix out/family/matrix.tsv -t tree.nwk --outgroup outgroup --style matrix -o family_matrix.svg
+```
+
+- `--style gene` (default): x is the alignment column, so rows line up; one tick per intron, coloured by phase (blue 0, orange 1,
+  green 2). A short faint tick is an observed absence, a grey dot is "not observed" (`?`), an italic grey name is an unannotated taxon.
+- `--style matrix`: sites are equally spaced columns (filled = present, hollow = observed absent).
+- The tree (left) carries `+n` (Dollo origins placed on the branch) and `-n` (losses), summed over the drawn sites. `--no-dollo`
+  removes them; `--site 128:1` draws one site and shows only its own gain and loss branches.
+- A combined matrix needs `--family NAME`. `-o -` writes to standard output.
+
 ### RNA-seq support for introns: `junctions`
 
 An annotated intron that RNA-seq reads span with the same splice coordinates is probably real; one without reads may be real but

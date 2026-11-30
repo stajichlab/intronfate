@@ -3270,3 +3270,25 @@ fn find(dir: &Path, name: &str) -> PathBuf {
         .map(|p| dir.join(p))
         .unwrap_or_else(|| panic!("no {name} under {}", dir.display()))
 }
+
+#[test]
+fn plot_draws_gene_and_matrix_figures_from_the_demo_matrix() {
+    let d = scratch("plot");
+    let dd = d.to_str().unwrap();
+    ok(&["demo", "-o", dd]);
+    let (mx, nwk) = (format!("{dd}/matrix.tsv"), format!("{dd}/demo.nwk"));
+    for style in ["gene", "matrix"] {
+        let out = format!("{dd}/{style}.svg");
+        ok(&["plot", "--matrix", &mx, "-t", &nwk, "--outgroup", "outgroup", "--style", style, "-o", &out]);
+        let svg = fs::read_to_string(&out).unwrap();
+        assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>"));
+        // the demo's three Dollo gains show on the tree as +2 (root) and +1
+        assert!(svg.contains(">+2<") && svg.contains(">+1<"), "{style}: Dollo marks");
+        assert!(svg.contains("species4"));
+    }
+    // one site, to stdout; an unknown site and a bad style are errors
+    let one = ok(&["plot", "--matrix", &mx, "-t", &nwk, "--outgroup", "outgroup", "--site", "9:0", "-o", "-"]);
+    assert!(one.contains("1 intron positions"));
+    assert!(!run(&["plot", "--matrix", &mx, "-t", &nwk, "--site", "99:0", "-o", "-"]).status.success());
+    assert!(!run(&["plot", "--matrix", &mx, "-t", &nwk, "--style", "pie", "-o", "-"]).status.success());
+}
