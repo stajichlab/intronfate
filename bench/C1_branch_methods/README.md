@@ -19,8 +19,8 @@ branch, so totals below exclude intronfate's root gains. `run_v2.sbatch`; output
 | `-ambiguous 0` vs `--min-observed 9` | 7,426 / 12,371 | 7,426 / 12,371 | 0 over 16 branches |
 | default vs `--min-observed 8` | 8,788 / 14,018 | 8,788 / 13,809 | 66 |
 
-- Complete columns: exact agreement on every branch. Columns with one `?`: gains agree, 209 losses differ (tie handling at `?`; not yet
-  traced to a side).
+- Complete columns: exact agreement on every branch. Columns with one `?`: gains agree, 209 losses differ: MALIN treats `?` as absent and
+  charges losses on tips with no data; intronfate treats `?` as unknown (`../C4_malin_missing_ties`).
 - Does not depend on phase codes (MALIN treats 1-3 alike) and agrees with the Rogozin result (V1).
 - Rogozin likelihood redone with renamed taxa: see `../C3_rogozin_renamed`.
 

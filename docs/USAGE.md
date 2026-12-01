@@ -316,6 +316,21 @@ without `#MAP` lines produces a phase-less matrix (`phase_mode=ignore`). A 0/1 t
 and `3` alike): the phase then comes from `alipos`. A table that uses `2` or `3` is phase-coded, and a digit that contradicts its `alipos` is an error. See
 [`../examples/03_malin`](../examples/03_malin/README.md) for a lossless round trip.
 
+> **Warning: name the taxa so their alphabetical order is the tree's leaf order before running MALIN's command-line programs.**
+> `DolloParsimony`, `calculateRASRates` and `computeRASPosteriors` pair table rows with tree tips *by position after sorting the table's
+> taxon names*, not by name (checked in `bench/C2_malin_cli_order` with shuffled, renamed and rotated tables). A table whose names do not
+> sort in leaf order is silently scored against the wrong tips: no error, plausible numbers, wrong losses and likelihoods. With such names
+> a run on the nine-fungi table gave 21,914 losses against 12,371 from the same columns scored correctly (`bench/C1_branch_methods`).
+> The fix is to rename the taxa in both files, for example `t01-Spunctatus`, `t02-Mmucedo`, ... in leaf order:
+>
+> ```sh
+> python3 scripts/malin_safe_names.py --table ours.table --tree tree.nwk --out-table safe.table --out-tree safe.nwk --map names.tsv
+> ```
+>
+> Use `-`, not `_`, as the separator (MALIN's Newick reader turns `_` into a space). After renaming, MALIN's Dollo counts equal `intronfate score -m dollo`
+> branch by branch on complete columns, and its likelihood equals `-m likelihood` at the same parameters (`bench/C3_rogozin_renamed`).
+> MALIN does not print the root branch, so leave the root's gains out of a comparison.
+
 ### MALIN's own FASTA input: `--malin-fasta`
 
 MALIN reads one aligned protein FASTA per gene family, with the organism and the intron positions in each header.
