@@ -3,7 +3,7 @@
 
 MALIN's CLI (DolloParsimony, calculateRASRates, computeRASPosteriors) does not match table rows to tree tips by name: it sorts the
 table's taxon names alphabetically and gives the i-th name to the i-th tip in Newick order (bench/C2_malin_cli_order shows this on a
-four-taxon table). This script renames every taxon to `t<NN>_<name>`, numbered in the tree's leaf order, so that alphabetical order
+four-taxon table). This script renames every taxon to `t<NN>-<name>`, numbered in the tree's leaf order, so that alphabetical order
 and leaf order agree; the original name stays in the suffix and in a map file.
 
   malin_safe_names.py --table T --tree TREE --out-table T2 --out-tree TREE2 --map MAP

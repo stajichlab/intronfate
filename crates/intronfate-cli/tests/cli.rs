@@ -3279,16 +3279,105 @@ fn plot_draws_gene_and_matrix_figures_from_the_demo_matrix() {
     let (mx, nwk) = (format!("{dd}/matrix.tsv"), format!("{dd}/demo.nwk"));
     for style in ["gene", "matrix"] {
         let out = format!("{dd}/{style}.svg");
-        ok(&["plot", "--matrix", &mx, "-t", &nwk, "--outgroup", "outgroup", "--style", style, "-o", &out]);
+        ok(&[
+            "plot",
+            "--matrix",
+            &mx,
+            "-t",
+            &nwk,
+            "--outgroup",
+            "outgroup",
+            "--style",
+            style,
+            "-o",
+            &out,
+        ]);
         let svg = fs::read_to_string(&out).unwrap();
         assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>"));
         // the demo's three Dollo gains show on the tree as +2 (root) and +1
-        assert!(svg.contains(">+2<") && svg.contains(">+1<"), "{style}: Dollo marks");
+        assert!(
+            svg.contains(">+2<") && svg.contains(">+1<"),
+            "{style}: Dollo marks"
+        );
         assert!(svg.contains("species4"));
     }
     // one site, to stdout; an unknown site and a bad style are errors
-    let one = ok(&["plot", "--matrix", &mx, "-t", &nwk, "--outgroup", "outgroup", "--site", "9:0", "-o", "-"]);
+    let one = ok(&[
+        "plot",
+        "--matrix",
+        &mx,
+        "-t",
+        &nwk,
+        "--outgroup",
+        "outgroup",
+        "--site",
+        "9:0",
+        "-o",
+        "-",
+    ]);
     assert!(one.contains("1 intron positions"));
-    assert!(!run(&["plot", "--matrix", &mx, "-t", &nwk, "--site", "99:0", "-o", "-"]).status.success());
-    assert!(!run(&["plot", "--matrix", &mx, "-t", &nwk, "--style", "pie", "-o", "-"]).status.success());
+    assert!(
+        !run(&["plot", "--matrix", &mx, "-t", &nwk, "--site", "99:0", "-o", "-"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["plot", "--matrix", &mx, "-t", &nwk, "--style", "pie", "-o", "-"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn convert_to_malin_cli_safe_tree_renames_taxa_in_leaf_order_and_writes_tree_and_map() {
+    let w = scratch("cli_safe_tree");
+    let q = example("03_malin");
+    let imp = w.join("m");
+    let o = run(&[
+        "convert",
+        "--from-malin",
+        q.join("tiny.table").to_str().unwrap(),
+        "-o",
+        imp.to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let m = files_under(&imp)
+        .into_iter()
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("matrix.tsv"))
+        .map(|p| imp.join(p))
+        .expect("an imported matrix.tsv");
+    // taxa in reverse alphabetical leaf order: the case MALIN's CLI mis-pairs without renaming
+    let tree = w.join("rev.nwk");
+    fs::write(&tree, "((D,C),(B,A));\n").unwrap();
+    let out = w.join("safe.table");
+    let o = run(&[
+        "convert",
+        "--to-malin",
+        m.to_str().unwrap(),
+        "--cli-safe-tree",
+        tree.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let table = fs::read_to_string(&out).unwrap();
+    let nwk = fs::read_to_string(w.join("safe.table.tree.nwk")).unwrap();
+    let map = fs::read_to_string(w.join("safe.table.names.tsv")).unwrap();
+    assert_eq!(nwk.trim(), "((t1-D,t2-C),(t3-B,t4-A));".replace('t', "t0"));
+    assert!(
+        table.contains("t04-A\t") && table.contains("#ORGANISM t01-D"),
+        "{table}"
+    );
+    assert_eq!(map, "t01-D\tD\nt02-C\tC\nt03-B\tB\nt04-A\tA\n");
+    // stdout cannot carry three files
+    let o = run(&[
+        "convert",
+        "--to-malin",
+        m.to_str().unwrap(),
+        "--cli-safe-tree",
+        tree.to_str().unwrap(),
+        "-o",
+        "-",
+    ]);
+    assert_eq!(o.status.code(), Some(1));
 }

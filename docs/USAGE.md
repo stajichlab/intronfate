@@ -128,7 +128,7 @@ intronfate project  --gff a.gff3 -p a.faa -o out                    # introns ->
 intronfate matrix   --gff a.gff3 -p a.faa --msa fam.aln -o out      # -> alignment columns, site x taxon
 intronfate score    --matrix out/fam/matrix.tsv -t fam.nwk          # -> scores (methods: -m, below)
 intronfate analyze  --gff ... -p ... --msa ... -t ...               # all of the above in one pass
-intronfate convert  --from-malin t.table -o dir | --to-malin m.tsv... -o t.table
+intronfate convert  --from-malin t.table -o dir | --to-malin m.tsv... [--cli-safe-tree tree.nwk] -o t.table
 intronfate junctions --introns out/introns.tsv --sites out/fam/sites.tsv --matrix out/fam/matrix.tsv --junctions Ncrassa=SJ.out.tab -o soft.tsv   # RNA-seq support -> soft cells
 intronfate demo     -o intron_demo                                  # built-in worked example
 ```
@@ -321,11 +321,14 @@ and `3` alike): the phase then comes from `alipos`. A table that uses `2` or `3`
 > taxon names*, not by name (checked in `bench/C2_malin_cli_order` with shuffled, renamed and rotated tables). A table whose names do not
 > sort in leaf order is silently scored against the wrong tips: no error, plausible numbers, wrong losses and likelihoods. With such names
 > a run on the nine-fungi table gave 21,914 losses against 12,371 from the same columns scored correctly (`bench/C1_branch_methods`).
-> The fix is to rename the taxa in both files, for example `t01-Spunctatus`, `t02-Mmucedo`, ... in leaf order:
+> The fix is to rename the taxa in both files, for example `t01-Spunctatus`, `t02-Mmucedo`, ... in leaf order. `convert` does it on export:
 >
 > ```sh
-> python3 scripts/malin_safe_names.py --table ours.table --tree tree.nwk --out-table safe.table --out-tree safe.nwk --map names.tsv
+> intronfate convert --to-malin matrices/*/matrix.tsv --cli-safe-tree tree.nwk -o safe.table
+> # writes safe.table, safe.table.tree.nwk (the renamed tree) and safe.table.names.tsv (new name, old name); not with -o -
 > ```
+>
+> For a table you already have, `python3 scripts/malin_safe_names.py --table T --tree TREE --out-table T2 --out-tree TREE2 --map MAP` does the same.
 >
 > Use `-`, not `_`, as the separator (MALIN's Newick reader turns `_` into a space). After renaming, MALIN's Dollo counts equal `intronfate score -m dollo`
 > branch by branch on complete columns, and its likelihood equals `-m likelihood` at the same parameters (`bench/C3_rogozin_renamed`).

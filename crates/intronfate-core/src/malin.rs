@@ -46,6 +46,110 @@ fn phase_of_code(c: char) -> Option<u8> {
     }
 }
 
+/// Tip names of a Newick string in leaf order: a token right after `(` or `,` (whitespace skipped), up to `,():;` or whitespace.
+/// Quoted labels are not supported.
+fn newick_tip_spans(newick: &str) -> Vec<(usize, usize)> {
+    let b = newick.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    let mut after_open = false;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'(' || c == b',' {
+            after_open = true;
+            i += 1;
+        } else if c.is_ascii_whitespace() {
+            i += 1;
+        } else if after_open && !b",():;".contains(&c) {
+            let st = i;
+            while i < b.len() && !b",():;".contains(&b[i]) && !b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            spans.push((st, i));
+            after_open = false;
+        } else {
+            after_open = false;
+            i += 1;
+        }
+    }
+    spans
+}
+
+/// New table, new tree and (new name, old name) pairs from [`cli_safe_names`].
+pub type CliSafe = (String, String, Vec<(String, String)>);
+
+/// Rename taxa so that MALIN's command-line programs pair table rows with the right tips.
+///
+/// Those programs sort the table's taxon names alphabetically and give the i-th to the i-th tip in Newick order, ignoring names
+/// (`bench/C2_malin_cli_order`). Every taxon becomes `t01-<name>`, numbered in leaf order (zero-padded to the width of the count),
+/// so alphabetical order is leaf order. `-` and not `_` separates, since MALIN's Newick reader turns `_` into a space.
+/// Returns the new table, the new tree, and (new name, old name) pairs in leaf order. Errors if rows and tips differ or a tip repeats.
+pub fn cli_safe_names(table: &str, tree: &str) -> Result<CliSafe> {
+    let spans = newick_tip_spans(tree);
+    let tips: Vec<&str> = spans.iter().map(|&(a, b)| &tree[a..b]).collect();
+    let rows: Vec<&str> = table
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let (mut r, mut t) = (rows.clone(), tips.clone());
+    r.sort_unstable();
+    t.sort_unstable();
+    if r != t {
+        return Err(Error::parse(format!(
+            "table rows and tree tips differ: only in table {:?}, only in tree {:?}",
+            rows.iter()
+                .filter(|x| !tips.contains(x))
+                .collect::<Vec<_>>(),
+            tips.iter()
+                .filter(|x| !rows.contains(x))
+                .collect::<Vec<_>>()
+        )));
+    }
+    if t.windows(2).any(|w| w[0] == w[1]) {
+        return Err(Error::parse("duplicate tip names in the tree"));
+    }
+    let width = tips.len().to_string().len().max(2);
+    let map: Vec<(String, String)> = tips
+        .iter()
+        .enumerate()
+        .map(|(i, old)| (format!("t{:0width$}-{old}", i + 1), (*old).to_string()))
+        .collect();
+    let new_of = |old: &str| {
+        map.iter()
+            .find(|(_, o)| o == old)
+            .map(|(n, _)| n.clone())
+            .unwrap()
+    };
+    let mut tree2 = String::new();
+    let mut last = 0;
+    for (&(a, b), (new, _)) in spans.iter().zip(&map) {
+        tree2.push_str(&tree[last..a]);
+        tree2.push_str(new);
+        last = b;
+    }
+    tree2.push_str(&tree[last..]);
+    let mut out = String::new();
+    for line in table.lines() {
+        if line.starts_with("#ORGANISM") {
+            let mut it = line.splitn(3, char::is_whitespace);
+            let (head, name) = (it.next().unwrap(), it.next().unwrap_or(""));
+            out.push_str(&format!("{head} {}", new_of(name)));
+            if let Some(rest) = it.next() {
+                out.push(' ');
+                out.push_str(rest);
+            }
+        } else if !line.trim().is_empty() && !line.starts_with('#') {
+            let (name, states) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            out.push_str(&format!("{}\t{}", new_of(name), states.trim_start()));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    Ok((out, tree2, map))
+}
+
 /// Write matrices (all over the same taxa, in the same order) as one MALIN table with `#MAP` lines.
 ///
 /// Errors when the matrices disagree about their taxa, or when one lacks phase information
@@ -440,6 +544,55 @@ pub fn parse_rates(text: &str) -> Result<MalinRates> {
 
 #[cfg(test)]
 mod tests {
+    use super::cli_safe_names;
+
+    const SAFE_TREE: &str = "(Spunctatus:0.1,(Mmucedo,(B,A)n1:0.2)n2)n3;";
+    const SAFE_TABLE: &str = "#ORGANISM A Alpha\n#ORGANISM B B\n#ORGANISM Mmucedo M\n#ORGANISM Spunctatus S\nA\t1100\nB\t0110\nMmucedo\t0010\nSpunctatus\t0001\n#MAP x 1 4\n";
+
+    #[test]
+    fn cli_safe_names_number_taxa_in_leaf_order_and_keep_the_rest() {
+        let (t, tr, map) = cli_safe_names(SAFE_TABLE, SAFE_TREE).unwrap();
+        assert_eq!(
+            tr,
+            "(t01-Spunctatus:0.1,(t02-Mmucedo,(t03-B,t04-A)n1:0.2)n2)n3;"
+        );
+        assert!(t.contains("#ORGANISM t04-A Alpha"), "{t}");
+        assert!(
+            t.contains("t04-A\t1100\n") && t.contains("#MAP x 1 4"),
+            "{t}"
+        );
+        let names: Vec<&str> = map.iter().map(|(n, _)| n.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted, "alphabetical order must be leaf order");
+        assert_eq!(map[3], ("t04-A".to_string(), "A".to_string()));
+    }
+
+    #[test]
+    fn cli_safe_names_stop_on_mismatched_taxa_and_use_two_digits_for_twelve() {
+        assert!(cli_safe_names(&format!("{SAFE_TABLE}Extra\t1111\n"), SAFE_TREE).is_err());
+        let tree = format!(
+            "({});",
+            (0..12)
+                .map(|i| format!("x{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let table: String = (0..12).map(|i| format!("x{i}\t1\n")).collect();
+        let (_, _, map) = cli_safe_names(&table, &tree).unwrap();
+        assert_eq!(map[9].0, "t10-x9");
+        assert_eq!(map[0].0, "t01-x0");
+    }
+
+    #[test]
+    fn cli_safe_names_read_space_separated_rows() {
+        let (t, _, _) = cli_safe_names("Ag 0101\nDm 0011\n", "(Dm,Ag)r;").unwrap();
+        assert!(
+            t.contains("t01-Dm\t0011") && t.contains("t02-Ag\t0101"),
+            "{t}"
+        );
+    }
+
     use super::*;
 
     const TABLE: &str = "#ORGANISM A\tAlpha\n#ORGANISM B\tBeta\nA\t31?\nB\t302\n\
