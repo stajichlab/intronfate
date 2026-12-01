@@ -101,7 +101,9 @@ pub fn render_svg(
             .families
             .iter()
             .position(|f| f.name == fam)
-            .ok_or_else(|| Error::parse(format!("no alignment named {fam} in the combined matrix")))?;
+            .ok_or_else(|| {
+                Error::parse(format!("no alignment named {fam} in the combined matrix"))
+            })?;
         sites.retain(|&i| m.site_family[i] as usize == fi);
         name = fam.to_string();
         let last_col = sites.iter().map(|&i| m.site_column(i)).max().unwrap_or(0);
@@ -128,7 +130,13 @@ pub fn render_svg(
             rows.push((t.clone(), Some(i)));
         }
     }
-    let label_w = rows.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(4) as f64 * 7.0 + 12.0;
+    let label_w = rows
+        .iter()
+        .map(|(n, _)| n.chars().count())
+        .max()
+        .unwrap_or(4) as f64
+        * 7.0
+        + 12.0;
 
     let (plot_w, col_w) = match opts.style {
         Style::Gene => (900.0, 0.0),
@@ -165,7 +173,10 @@ pub fn render_svg(
             sites.len(),
             alen as u32
         ),
-        Style::Matrix => format!("{} intron positions, one column each, ordered by alignment column", sites.len()),
+        Style::Matrix => format!(
+            "{} intron positions, one column each, ordered by alignment column",
+            sites.len()
+        ),
     };
     let _ = writeln!(
         s,
@@ -175,12 +186,8 @@ pub fn render_svg(
 
     // ---- tree
     let tree = &data.tree;
-    let row_of_tip: std::collections::HashMap<NodeId, usize> = data
-        .tips
-        .iter()
-        .enumerate()
-        .map(|(r, &t)| (t, r))
-        .collect();
+    let row_of_tip: std::collections::HashMap<NodeId, usize> =
+        data.tips.iter().enumerate().map(|(r, &t)| (t, r)).collect();
     let mut height_of = vec![0usize; tree.len()];
     let mut y_of = vec![0.0f64; tree.len()];
     for &v in tree.postorder() {
@@ -199,7 +206,8 @@ pub fn render_svg(
     let mut gains = vec![0u64; tree.len()];
     let mut losses = vec![0u64; tree.len()];
     if let Some(d) = dollo {
-        let shown: std::collections::HashSet<String> = sites.iter().map(|&i| m.site_label(i)).collect();
+        let shown: std::collections::HashSet<String> =
+            sites.iter().map(|&i| m.site_label(i)).collect();
         for ds in d.sites.iter().filter(|ds| shown.contains(&ds.label)) {
             if let Some(g) = ds.gain_id {
                 gains[g] += 1;
