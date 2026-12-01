@@ -84,9 +84,13 @@ def main(argv=None):
     ap.add_argument("--malin")
     ap.add_argument("--dollo", action="append", default=[], metavar="LABEL=DIR")
     ap.add_argument("--lik", action="append", default=[], metavar="LABEL=DIR")
+    ap.add_argument("--rename-map", metavar="FILE", help="TSV new<TAB>old from scripts/malin_safe_names.py: --tree and MALIN's output use the new names")
     a = ap.parse_args(argv)
 
     names = parse_newick(open(a.tree).read())
+    if a.rename_map:
+        old = dict(line.rstrip("\n").split("\t") for line in open(a.rename_map) if line.strip())
+        names = {n: frozenset(old[t] for t in tips) for n, tips in names.items()}
     key = lambda tips: ",".join(sorted(tips))
     cols = {}  # label -> {tipkey: (gains, losses)}
     if a.malin:
@@ -116,8 +120,16 @@ def main(argv=None):
             g = cols[l].get(k)
             cells += ["", ""] if g is None else [f"{g[0]:.1f}", f"{g[1]:.1f}"]
         print("\t".join([k] + cells))
+    root = max(allkeys, key=lambda k: len(k.split(",")))  # the root branch: MALIN does not print it, so totals are also given without it
     for l in labels:
-        print(f"# {l}: gains {sum(v[0] for v in cols[l].values()):.1f}  losses {sum(v[1] for v in cols[l].values()):.1f}", file=sys.stderr)
+        rest = {k: v for k, v in cols[l].items() if k != root}
+        print(f"# {l}: gains {sum(v[0] for v in cols[l].values()):.1f}  losses {sum(v[1] for v in cols[l].values()):.1f}"
+              f"   (without the root: gains {sum(v[0] for v in rest.values()):.1f}  losses {sum(v[1] for v in rest.values()):.1f})", file=sys.stderr)
+    if "malin" in cols:
+        for l in labels:
+            if l != "malin":
+                diffs = [abs(cols[l][k][i] - cols["malin"][k][i]) for k in cols["malin"] if k in cols[l] for i in (0, 1)]
+                print(f"# {l} vs malin: largest per-branch difference {max(diffs):.1f} over {len(diffs) // 2} branches", file=sys.stderr)
     if "malin" in cols:
         for l in labels:
             if l == "malin":

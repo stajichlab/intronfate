@@ -36,6 +36,20 @@ class T(unittest.TestCase):
             self.assertEqual(by["a,b,c,d,out"], ["", "", "7.0", "0.0"])  # the root: no MALIN branch
             self.assertIn("not found in the tree", r.stderr)
 
+    def test_rename_map_restores_original_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(f"{d}/t.nwk", "w").write("(t1_out,(t2_a,t3_b)n1)n0;\n")
+            open(f"{d}/map.tsv", "w").write("t1_out\tout\nt2_a\ta\nt3_b\tb\n")
+            open(f"{d}/m.out", "w").write("# Branch\tgain\tloss\nt2_a\t1\t0\nn1\t2\t3\n")
+            os.makedirs(f"{d}/x")
+            open(f"{d}/x/dollo_branches.tsv", "w").write(
+                "branch\tnode\tn_tips\tgains\tlosses\ttips\na\t2\t1\t1\t0\ta\nroot\t0\t3\t9\t0\tout,a,b\nn1\t1\t2\t2\t3\ta,b\n")
+            r = subprocess.run([sys.executable, "-I", f"{HERE}/compare_branches.py", "--tree", f"{d}/t.nwk", "--malin", f"{d}/m.out",
+                                "--dollo", f"all={d}/x", "--rename-map", f"{d}/map.tsv"], capture_output=True, text=True, check=True)
+            self.assertIn("a,b\t2.0\t3.0\t2.0\t3.0", r.stdout)
+            self.assertIn("largest per-branch difference 0.0", r.stderr)
+            self.assertIn("without the root: gains 3.0", r.stderr)  # dollo: 9 at root excluded, 1 + 2 left
+
 
 if __name__ == "__main__":
     unittest.main()
