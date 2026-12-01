@@ -7,7 +7,7 @@ Tree `(D,(C,(B,A)))`, four sites, rows A 1100, B 0110, C 0010, D 0001. By name t
 A=2 B=2 C=1 D=1. If rows are sorted by name and handed to tips in Newick order, it is 3 printed gains (the root's is not printed), 2 losses,
 D=2 C=2 B=1 A=1. `run.sbatch` runs `DolloParsimony` on each case; `check_c2.py` prints both predictions next to MALIN's numbers.
 
-## Result (2026-11-30, second run of job 32605038's inputs, after the checker fix, 15 s)
+## Result (2026-11-30, after the checker fix, 15 s)
 
 | case | MALIN | verdict |
 |---|---|---|
