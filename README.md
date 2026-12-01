@@ -11,8 +11,9 @@ Rust workspace, no runtime dependencies beyond the binary.
 1. **See it work (5 minutes):** run the demo ([Try it](#try-it)) and the hand-checked [`examples/`](examples/README.md).
 2. **A full run on public genomes:** [`docs/HOWTO.md`](docs/HOWTO.md), copy-paste steps from NCBI download to gains and losses per
    branch, for five or nine fungi. Needs OrthoFinder and MAFFT; run it on a cluster node.
-3. **Your own genomes:** [`docs/TUTORIAL.md`](docs/TUTORIAL.md) explains each step of the pipeline and what to check.
-4. **Reference:** [`docs/USAGE.md`](docs/USAGE.md) (commands, options, methods, diagnostics) and [`docs/OUTPUTS.md`](docs/OUTPUTS.md)
+3. **Worked example with figures:** [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md) goes from alignments and annotations to scores and gene/matrix figures on real data, and checks the tool against MALIN's Rogozin table.
+4. **Your own genomes:** [`docs/TUTORIAL.md`](docs/TUTORIAL.md) explains each step of the pipeline and what to check.
+5. **Reference:** [`docs/USAGE.md`](docs/USAGE.md) (commands, options, methods, diagnostics) and [`docs/OUTPUTS.md`](docs/OUTPUTS.md)
    (every output file and column).
 
 Also: [`docs/SPEC.md`](docs/SPEC.md) design, assumptions and references · [`docs/TESTING.md`](docs/TESTING.md) the test suite ·
@@ -131,7 +132,7 @@ research project.
 ```text
 crates/intronfate-core/  library: gff, annotation, seqio, msa, project, matrix, tree, score, likelihood, malin, tables, inputs, ...
 crates/intronfate-cli/   the `intronfate` binary
-docs/                    HOWTO, TUTORIAL, USAGE, OUTPUTS, SPEC (design + references), TESTING, HANDOFF (state)
+docs/                    HOWTO, TUTORIAL, WALKTHROUGH, USAGE, OUTPUTS, SPEC (design + references), TESTING, HANDOFF (state)
 examples/                three runnable examples with committed expected output, plus 04_public_genomes (inputs for docs/HOWTO.md)
 bench/                   validation runs on the HPCC (index: bench/README.md)
 tests/data/              tiny synthetic fixtures

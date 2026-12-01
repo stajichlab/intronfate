@@ -3381,3 +3381,82 @@ fn convert_to_malin_cli_safe_tree_renames_taxa_in_leaf_order_and_writes_tree_and
     ]);
     assert_eq!(o.status.code(), Some(1));
 }
+
+#[test]
+fn nine_fungi_example_reproduces_its_pooled_scores_and_draws_both_figures() {
+    let w = scratch("ex05");
+    let q = example("05_nine_fungi");
+    let mut gffs: Vec<_> = fs::read_dir(q.join("gff"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    gffs.sort();
+    let list = w.join("gffs.txt");
+    fs::write(
+        &list,
+        gffs.iter()
+            .map(|p| format!("{}\n", p.display()))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let out = w.join("out");
+    let s = |p: &str| q.join(p).to_str().unwrap().to_string();
+    let o = run(&[
+        "analyze",
+        "--gff-list",
+        list.to_str().unwrap(),
+        "--proteins-dir",
+        &s("proteins"),
+        "--proteins-ext",
+        "faa",
+        "--msa-dir",
+        &s("alignments"),
+        "--msa-ext",
+        "aln.fasta",
+        "--taxon-map",
+        &s("taxon_map.tsv"),
+        "-t",
+        &s("species.nwk"),
+        "--outgroup",
+        "Spunctatus",
+        "-m",
+        "dollo,mp,counts",
+        "--combine",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let want = fs::read_to_string(q.join("expected/summary_score.tsv")).unwrap();
+    let got = fs::read_to_string(out.join("combined/summary_score.tsv")).unwrap();
+    for key in [
+        "characters_scored",
+        "dollo_gains",
+        "dollo_losses",
+        "mp_steps",
+    ] {
+        let pick = |t: &str| t.lines().find(|l| l.starts_with(key)).map(str::to_string);
+        assert_eq!(pick(&got), pick(&want), "{key}");
+    }
+    let svg = w.join("g.svg");
+    for style in ["gene", "matrix"] {
+        let o = run(&[
+            "plot",
+            "--matrix",
+            out.join("OG0003209.aln/matrix.tsv").to_str().unwrap(),
+            "-t",
+            &s("species.nwk"),
+            "--outgroup",
+            "Spunctatus",
+            "--style",
+            style,
+            "-o",
+            svg.to_str().unwrap(),
+        ]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let text = fs::read_to_string(&svg).unwrap();
+        assert!(
+            text.starts_with("<svg") && text.contains("Mmucedo"),
+            "{style}"
+        );
+    }
+}
