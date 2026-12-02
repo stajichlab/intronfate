@@ -431,6 +431,26 @@ two loss levels (0.8 at 1, 0.2 at 0.4; 40,000 positions): EM never decreasing, t
 0.15–0.8), the log-likelihood above the value at the truth and above the no-class fit by more than 50, stationary points in the multiplier, the
 probability and every branch; option checks; and against MALIN's own rate-variation estimates (§6b item 3, `bench/L1_malin_likelihood`).
 
+### 5.5e Optimiser, gain bounded by loss, and two carriers (implemented: `--ml-optimizer`, `--ml-gain-le-loss`, `--ml-min-carriers`)
+
+Three options taken from Csűrös (2026, PNAS 123:e2537812123, a gain–loss–duplication model for gene copy numbers implemented in Count). That model
+is for copy numbers, not for introns, so only the ideas carry over; the code is this tool's own. Source read: the paper's text and the public Count source;
+the paper's SI Appendix was not available, so its theorems were not checked here.
+
+* **Exact gradient (`--ml-optimizer bfgs`).** The conditional log-likelihood `ℓ` has, by Fisher's identity, the gradient of the expected complete-data
+  log-likelihood at the current parameters. The E-step's counts (observed and never-seen positions together, as for the M-step) are its sufficient
+  statistics: `∂ℓ/∂g = c01/g − c00/(1−g)`, `∂ℓ/∂l = c10/l − c11/(1−l)`, `∂ℓ/∂ρ = r1/ρ − r0/(1−ρ)`. BFGS runs on the logit scale with a dense
+  inverse Hessian, a backtracking Armijo line search, steps limited to 4 logit units, and stops when the largest gradient component per position is
+  below 1e-7. One E-step per function-and-gradient evaluation, counted in `ml_iterations`. Only for models without rate classes (the shape and level
+  parameters have no closed-form derivative in the E-step counts).
+* **Gain bounded by loss (`--ml-gain-le-loss`).** Constrains `gain[v] ≤ loss[v]` on every free branch. EM: where the unconstrained M-step gives `g > l`, the
+  constrained maximum of `c01 ln g + c00 ln(1−g) + c10 ln l + c11 ln(1−l)` has `g = l = (c01 + c10)/(c00 + c01 + c10 + c11)`; the step stays exact, so EM
+  still never decreases the likelihood. With rate classes the gain share `π = g/(g+l)` is kept at or below ½ in the M-step search. BFGS: `g = l · expit(a)`.
+* **Two carriers (`--ml-min-carriers 2`).** A position is in the data when at least two genomes show an intron. `Z` becomes the probability of fewer than
+  two shown: the all-absent configuration plus every configuration with exactly one observable genome showing it, so the unseen set is `1 + (observable
+  genomes)` configurations per position and the E-step adds each with its own weight. The per-pattern and global forms both apply. Positions with fewer
+  than two carriers are not part of the model and are refused (remove them with `--min-taxa 2`).
+
 ### 5.6 Ancient or convergent: how many origins does a position have?
 
 Under the fitted model (rate classes included) an *origin* of a position is a presence at the root or a 0 → 1 change on a branch. Pruning is
