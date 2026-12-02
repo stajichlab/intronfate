@@ -1,0 +1,16 @@
+# malin: gains 10926.0  losses 21914.0
+# dollo_all: gains 15697.0  losses 14316.0
+# dollo_min2: gains 6620.0  losses 14316.0
+# dollo_complete: gains 10926.0  losses 12371.0
+# dollo_min2_complete: gains 5513.0  losses 12371.0
+# ml_const: gains 16424.0  losses 25758.5
+# dollo_all vs malin gains: r = 0.114 over 16 shared branches
+# dollo_all vs malin losses: r = 0.369 over 16 shared branches
+# dollo_min2 vs malin gains: r = 0.321 over 16 shared branches
+# dollo_min2 vs malin losses: r = 0.369 over 16 shared branches
+# dollo_complete vs malin gains: r = 0.108 over 16 shared branches
+# dollo_complete vs malin losses: r = 0.370 over 16 shared branches
+# dollo_min2_complete vs malin gains: r = 0.276 over 16 shared branches
+# dollo_min2_complete vs malin losses: r = 0.370 over 16 shared branches
+# ml_const vs malin gains: r = -0.238 over 16 shared branches
+# ml_const vs malin losses: r = 0.474 over 16 shared branches
