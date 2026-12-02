@@ -345,6 +345,25 @@ struct AnalyzeArgs {
     #[arg(long, default_value = "per-pattern", value_parser = ["per-pattern", "global"])]
     ml_never_seen: String,
 
+    /// Optimiser for `-m likelihood`: `em` (default; accelerated EM, handles every option) or `bfgs` (quasi-Newton with the exact
+    /// gradient; needs no rate classes; much faster than EM on large matrices with annotation error, where EM creeps along a flat
+    /// gain/root ridge for thousands of steps).
+    #[arg(long, default_value = "em", value_parser = ["em", "bfgs"])]
+    ml_optimizer: String,
+
+    /// With `-m likelihood`, keep every branch's gain probability at or below its loss probability (Csűrös 2026 bounds gain and
+    /// duplication by loss). Stops a lone intron on a terminal branch from being explained by an unbounded gain rate when it may be a
+    /// false intron; it costs likelihood only where the data want gain above loss.
+    #[arg(long)]
+    ml_gain_le_loss: bool,
+
+    /// With `-m likelihood`, condition each position on at least this many genomes showing an intron: 1 (default; a position is in the
+    /// matrix because one genome shows it) or 2 (use with `--min-taxa 2`: positions seen in one genome only are then not observed, and
+    /// the likelihood corrects for them instead of treating the filtered data as if singletons had never existed). Costs one extra
+    /// pass per observable genome for the unseen part; not combined with `--ml-soft-evidence`.
+    #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=2))]
+    ml_min_carriers: u8,
+
     /// With `-m likelihood`, add per-position evidence for convergent insertion to `likelihood_sites.tsv`: the posterior probability
     /// of no, one, or two or more independent origins (a root presence or a gain) and the log likelihood ratio of two or more against
     /// one (SPEC §5.6).
@@ -492,6 +511,25 @@ struct ScoreArgs {
     /// agree when no cell is missing.
     #[arg(long, default_value = "per-pattern", value_parser = ["per-pattern", "global"])]
     ml_never_seen: String,
+
+    /// Optimiser for `-m likelihood`: `em` (default; accelerated EM, handles every option) or `bfgs` (quasi-Newton with the exact
+    /// gradient; needs no rate classes; much faster than EM on large matrices with annotation error, where EM creeps along a flat
+    /// gain/root ridge for thousands of steps).
+    #[arg(long, default_value = "em", value_parser = ["em", "bfgs"])]
+    ml_optimizer: String,
+
+    /// With `-m likelihood`, keep every branch's gain probability at or below its loss probability (Csűrös 2026 bounds gain and
+    /// duplication by loss). Stops a lone intron on a terminal branch from being explained by an unbounded gain rate when it may be a
+    /// false intron; it costs likelihood only where the data want gain above loss.
+    #[arg(long)]
+    ml_gain_le_loss: bool,
+
+    /// With `-m likelihood`, condition each position on at least this many genomes showing an intron: 1 (default; a position is in the
+    /// matrix because one genome shows it) or 2 (use with `--min-taxa 2`: positions seen in one genome only are then not observed, and
+    /// the likelihood corrects for them instead of treating the filtered data as if singletons had never existed). Costs one extra
+    /// pass per observable genome for the unseen part; not combined with `--ml-soft-evidence`.
+    #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=2))]
+    ml_min_carriers: u8,
 
     /// With `-m likelihood`, add per-position evidence for convergent insertion to `likelihood_sites.tsv`: the posterior probability
     /// of no, one, or two or more independent origins (a root presence or a gain) and the log likelihood ratio of two or more against
@@ -1823,6 +1861,9 @@ fn cmd_analyze(a: &AnalyzeArgs, verbose: u8) -> Result<()> {
                     loss_levels: a.ml_loss_levels,
                     free_root_branch: a.ml_free_root_branch,
                     never_seen_global: a.ml_never_seen == "global",
+                    bfgs: a.ml_optimizer == "bfgs",
+                    gain_le_loss: a.ml_gain_le_loss,
+                    min_carriers: usize::from(a.ml_min_carriers),
                     origins: a.ml_origins,
                     soft_evidence: a.ml_soft_evidence.clone(),
                     tol: resolve_tol(
@@ -1885,6 +1926,9 @@ fn cmd_analyze(a: &AnalyzeArgs, verbose: u8) -> Result<()> {
                     loss_levels: a.ml_loss_levels,
                     free_root_branch: a.ml_free_root_branch,
                     never_seen_global: a.ml_never_seen == "global",
+                    bfgs: a.ml_optimizer == "bfgs",
+                    gain_le_loss: a.ml_gain_le_loss,
+                    min_carriers: usize::from(a.ml_min_carriers),
                     origins: a.ml_origins,
                     soft_evidence: a.ml_soft_evidence.clone(),
                     tol: resolve_tol(
@@ -1967,6 +2011,9 @@ fn cmd_score(a: &ScoreArgs, verbose: u8) -> Result<()> {
                     loss_levels: a.ml_loss_levels,
                     free_root_branch: a.ml_free_root_branch,
                     never_seen_global: a.ml_never_seen == "global",
+                    bfgs: a.ml_optimizer == "bfgs",
+                    gain_le_loss: a.ml_gain_le_loss,
+                    min_carriers: usize::from(a.ml_min_carriers),
                     origins: a.ml_origins,
                     soft_evidence: a.ml_soft_evidence.clone(),
                     tol: resolve_tol(
@@ -2060,6 +2107,9 @@ fn score_one(a: &ScoreArgs, matrix: &Path, out_dir: &Path, verbose: u8) -> Resul
                 loss_levels: a.ml_loss_levels,
                 free_root_branch: a.ml_free_root_branch,
                 never_seen_global: a.ml_never_seen == "global",
+                bfgs: a.ml_optimizer == "bfgs",
+                gain_le_loss: a.ml_gain_le_loss,
+                min_carriers: usize::from(a.ml_min_carriers),
                 origins: a.ml_origins,
                 soft_evidence: a.ml_soft_evidence.clone(),
                 tol: resolve_tol(
@@ -2129,6 +2179,9 @@ struct MlOpts {
     loss_levels: usize,
     free_root_branch: bool,
     never_seen_global: bool,
+    bfgs: bool,
+    gain_le_loss: bool,
+    min_carriers: usize,
     origins: bool,
     soft_evidence: Option<PathBuf>,
     tol: f64,
@@ -2335,6 +2388,11 @@ fn score_matrix(m: &SiteMatrix, dir: &Path, o: &ScoreOpts, verbose: u8) -> Resul
             }
             None => &data,
         };
+        if o.ml.origins && o.ml.min_carriers > 1 {
+            anyhow::bail!(
+                "--ml-origins is not available with --ml-min-carriers 2 (the origin posteriors condition on one carrier)"
+            );
+        }
         let (sens, spec) = read_error_rates(o.ml.error_rates.as_deref(), data)?;
         let opt = intronfate_core::likelihood::FitOptions {
             max_iter: o.ml.max_iter,
@@ -2355,6 +2413,13 @@ fn score_matrix(m: &SiteMatrix, dir: &Path, o: &ScoreOpts, verbose: u8) -> Resul
             tol: o.ml.tol,
             param_tol: o.ml.param_tol,
             trace: verbose > 1,
+            optimizer: if o.ml.bfgs {
+                intronfate_core::likelihood::Optimizer::Bfgs
+            } else {
+                intronfate_core::likelihood::Optimizer::Em
+            },
+            gain_le_loss: o.ml.gain_le_loss,
+            min_carriers: o.ml.min_carriers.max(1),
             ..Default::default()
         };
         let (fit, err, settled) =
@@ -2365,9 +2430,23 @@ fn score_matrix(m: &SiteMatrix, dir: &Path, o: &ScoreOpts, verbose: u8) -> Resul
         }
         if !fit.converged {
             eprintln!(
-                "warn: likelihood: EM stopped after {} iterations without converging (raise --ml-max-iter)",
+                "warn: likelihood: {} stopped after {} E-steps without converging (raise --ml-max-iter)",
+                if o.ml.bfgs { "BFGS" } else { "EM" },
                 fit.iterations
             );
+        }
+        let classes = o.ml.categories > 1
+            || o.ml.gain_categories > 1
+            || o.ml.loss_categories > 1
+            || o.ml.gain_levels > 1
+            || o.ml.loss_levels > 1;
+        if let Some(hint) = slow_fit_hint(
+            fit.iterations,
+            o.ml.tol,
+            o.ml.param_tol,
+            classes || o.ml.bfgs,
+        ) {
+            eprintln!("{hint}");
         }
         let boot = if o.ml.bootstrap > 0 {
             Some(
@@ -2435,6 +2514,15 @@ fn score_matrix(m: &SiteMatrix, dir: &Path, o: &ScoreOpts, verbose: u8) -> Resul
         }
         if o.ml.never_seen_global {
             summary.push(("ml_never_seen", "global (MALIN's correction)".to_string()));
+        }
+        if o.ml.bfgs {
+            summary.push(("ml_optimizer", "bfgs".to_string()));
+        }
+        if o.ml.gain_le_loss {
+            summary.push(("ml_gain_le_loss", "true".to_string()));
+        }
+        if o.ml.min_carriers > 1 {
+            summary.push(("ml_min_carriers", o.ml.min_carriers.to_string()));
         }
         if fit.params.rates.is_free() {
             let fmt = |lv: &[(f64, f64)]| {
@@ -2593,6 +2681,27 @@ fn resolve_methods(requested: &[String]) -> Result<Vec<Method>> {
         }
     }
     Ok(out)
+}
+
+/// EM iterations above which a constant-rate fit at the default tolerance is worth a hint (bench B3: thousands of iterations, almost all
+/// of the run time, for 1e-4 / 1e-5 giving the same fit to about three digits in 2 to 8 times less time).
+const SLOW_FIT_ITERATIONS: usize = 5_000;
+
+/// A one-line note for a slow likelihood fit, or `None`. Only for constant-rate fits still at the default tolerances: with rate classes the
+/// looser pair is already the default (bench J3b) and going below it stops too early, and a user who set a tolerance has chosen.
+fn slow_fit_hint(
+    iterations: usize,
+    tol: f64,
+    param_tol: f64,
+    rate_classes: bool,
+) -> Option<String> {
+    if rate_classes || iterations <= SLOW_FIT_ITERATIONS || tol != 1e-6 || param_tol != 1e-7 {
+        return None;
+    }
+    Some(format!(
+        "note: likelihood: the fit took {iterations} EM iterations; for large matrices `--ml-tol 1e-4 --ml-param-tol 1e-5` is usually 2 to 8 times faster \
+         with branch probabilities within about 0.002 (docs/USAGE.md, bench/B3); `--ml-optimizer bfgs` is another option for a model without rate classes"
+    ))
 }
 
 /// Per-tip annotation error for `-m likelihood` from a TSV (`taxon`, `sensitivity`, and `false_rate` or `precision`).
@@ -2954,6 +3063,29 @@ mod tests {
         assert_eq!(resolve_tol(Some(1e-3), Some(1e-4), [1, 1, 1]), (1e-3, 1e-4));
     }
 
+    #[test]
+    fn slow_fit_hint_only_for_slow_constant_rate_fits_at_default_tolerances() {
+        use super::{slow_fit_hint, SLOW_FIT_ITERATIONS};
+        let hint = slow_fit_hint(SLOW_FIT_ITERATIONS + 1, 1e-6, 1e-7, false).unwrap();
+        assert!(hint.contains("--ml-tol 1e-4 --ml-param-tol 1e-5") && hint.contains("5001"));
+        assert!(
+            slow_fit_hint(SLOW_FIT_ITERATIONS, 1e-6, 1e-7, false).is_none(),
+            "not slow enough"
+        );
+        assert!(
+            slow_fit_hint(20_000, 1e-6, 1e-7, true).is_none(),
+            "rate classes keep their own defaults"
+        );
+        assert!(
+            slow_fit_hint(20_000, 1e-4, 1e-5, false).is_none(),
+            "the user already loosened it"
+        );
+        assert!(
+            slow_fit_hint(20_000, 1e-8, 1e-7, false).is_none(),
+            "a user-set tolerance"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -3154,6 +3286,9 @@ mod tests {
             ml_loss_levels: 1,
             ml_free_root_branch: false,
             ml_never_seen: "per-pattern".to_string(),
+            ml_optimizer: "em".to_string(),
+            ml_gain_le_loss: false,
+            ml_min_carriers: 1,
             ml_origins: false,
             ml_soft_evidence: None,
             ml_tol: None,
@@ -3205,6 +3340,9 @@ mod tests {
             ml_loss_levels: 1,
             ml_free_root_branch: false,
             ml_never_seen: "per-pattern".to_string(),
+            ml_optimizer: "em".to_string(),
+            ml_gain_le_loss: false,
+            ml_min_carriers: 1,
             ml_origins: false,
             ml_soft_evidence: None,
             ml_tol: None,
@@ -3254,6 +3392,9 @@ mod tests {
             ml_loss_levels: 1,
             ml_free_root_branch: false,
             ml_never_seen: "per-pattern".to_string(),
+            ml_optimizer: "em".to_string(),
+            ml_gain_le_loss: false,
+            ml_min_carriers: 1,
             ml_origins: false,
             ml_soft_evidence: None,
             ml_tol: None,
@@ -3337,6 +3478,9 @@ mod tests {
             ml_loss_levels: 1,
             ml_free_root_branch: false,
             ml_never_seen: "per-pattern".to_string(),
+            ml_optimizer: "em".to_string(),
+            ml_gain_le_loss: false,
+            ml_min_carriers: 1,
             ml_origins: false,
             ml_soft_evidence: None,
             ml_tol: None,

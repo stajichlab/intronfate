@@ -286,6 +286,11 @@ column -t results/A_strict/rescored/dollo_weighted.tsv
 rate (`--error-rates`), and reports expected gains and losses per branch with bootstrap intervals. How to get the error rates and how to
 read the result: [`USAGE.md`](USAGE.md) §11.
 
+**Large matrices.** The likelihood iterates to convergence and is the slow method; Dollo and parsimony scale linearly in cells
+(1,000 taxa x 100,000 sites in about 35 s, [B2](../bench/B2_scaling/README.md)). For a big matrix with constant rates, add
+`--ml-tol 1e-4 --ml-param-tol 1e-5`: 2 to 8 times faster, fitted probabilities within 0.0013 of the default
+([B3](../bench/B3_likelihood_iterations/README.md), [`USAGE.md`](USAGE.md) §11 for the caveats).
+
 **Use another tier.** Align and run it the same way, for example tier B:
 
 ```sh
