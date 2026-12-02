@@ -60,7 +60,7 @@ impl Default for PlotOptions {
 
 /// Colour-blind safe (Okabe-Ito) colours for phase 0, 1, 2.
 const PHASE_COLOURS: [&str; 3] = ["#0072B2", "#E69F00", "#009E73"];
-const ROW_H: f64 = 20.0;
+const ROW_H: f64 = 22.0;
 const TREE_W: f64 = 150.0;
 const TOP: f64 = 64.0;
 const PAD: f64 = 16.0;
@@ -245,19 +245,29 @@ pub fn render_svg(
             } else {
                 (x_of(tree.parent(v).unwrap_or(tree.root())), x_of(v))
             };
-            let x = (xa + xb) / 2.0;
+            // A short branch cannot hold both labels side by side under each other's neighbours: put the gain at its start and the loss
+            // at its end, so the loss of one row and the gain of the row below it do not meet.
+            let narrow = v != tree.root() && xb - xa < 70.0;
+            let (xg, ag, xl, al) = if narrow {
+                (xa + 3.0, "start", xb - 3.0, "end")
+            } else {
+                let c = (xa + xb) / 2.0;
+                (c, "middle", c, "middle")
+            };
+            // Gains above the branch, losses below it: each stays inside the row's own band (a stack of two above the line
+            // reached into the row above and read as that branch's label).
             let y = y_of[v] - 3.0;
             if g > 0 {
                 let _ = write!(
                     s,
-                    r##"<text x="{x:.1}" y="{:.1}" text-anchor="middle" font-size="10" fill="#0a7d2c" font-weight="bold" stroke="#fff" stroke-width="3" paint-order="stroke">+{g}</text>"##,
-                    y - if l > 0 { 10.0 } else { 0.0 }
+                    r##"<text x="{xg:.1}" y="{y:.1}" text-anchor="{ag}" font-size="10" fill="#0a7d2c" font-weight="bold" stroke="#fff" stroke-width="3" paint-order="stroke">+{g}</text>"##
                 );
             }
             if l > 0 {
+                let y = y_of[v] + 11.0;
                 let _ = write!(
                     s,
-                    r##"<text x="{x:.1}" y="{y:.1}" text-anchor="middle" font-size="10" fill="#c0392b" font-weight="bold" stroke="#fff" stroke-width="3" paint-order="stroke">&#8722;{l}</text>"##
+                    r##"<text x="{xl:.1}" y="{y:.1}" text-anchor="{al}" font-size="10" fill="#c0392b" font-weight="bold" stroke="#fff" stroke-width="3" paint-order="stroke">&#8722;{l}</text>"##
                 );
             }
         }

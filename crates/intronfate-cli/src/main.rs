@@ -546,6 +546,12 @@ struct ConvertArgs {
     #[arg(long, value_name = "MATRIX", num_args = 1.., conflicts_with = "from_malin")]
     to_malin: Vec<PathBuf>,
 
+    /// Export: also write what MALIN's command-line programs need to pair rows with tips correctly. They sort the table's taxon names
+    /// and give the i-th to the i-th tip of the tree, ignoring names, so taxa are renamed `t01-<name>`... in this tree's leaf order.
+    /// Writes `<out>` (table), `<out>.tree.nwk` (the tree, renamed) and `<out>.names.tsv` (new name, old name). Not with `-o -`.
+    #[arg(long, value_name = "TREE", requires = "to_malin")]
+    cli_safe_tree: Option<PathBuf>,
+
     /// Export: text file listing matrix files, one per line (`#` comments; relative paths are relative to the list). Repeatable.
     #[arg(long, value_name = "LIST", conflicts_with = "from_malin")]
     matrix_list: Vec<PathBuf>,
@@ -676,7 +682,8 @@ fn cmd_plot(a: &PlotArgs) -> Result<()> {
     if a.out.as_os_str() == "-" {
         print!("{svg}");
     } else {
-        std::fs::write(&a.out, svg).with_context(|| format!("could not write {}", a.out.display()))?;
+        std::fs::write(&a.out, svg)
+            .with_context(|| format!("could not write {}", a.out.display()))?;
         eprintln!("wrote {}", a.out.display());
     }
     Ok(())
@@ -821,7 +828,9 @@ fn run(cli: Cli, out_given: bool) -> Result<()> {
         }
         Command::Plot(a) => {
             if table.is_some() {
-                bail!("--stdout applies to project, matrix, score and analyze; for plot use `-o -`");
+                bail!(
+                    "--stdout applies to project, matrix, score and analyze; for plot use `-o -`"
+                );
             }
             cmd_plot(&a)
         }
@@ -1737,7 +1746,30 @@ fn cmd_convert(a: &ConvertArgs) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     let refs: Vec<&SiteMatrix> = matrices.iter().collect();
-    let text = intronfate_core::malin::to_malin(&refs)?;
+    let mut text = intronfate_core::malin::to_malin(&refs)?;
+    let mut extra: Vec<(PathBuf, String)> = Vec::new();
+    if let Some(tp) = &a.cli_safe_tree {
+        if a.out.as_os_str() == "-" {
+            bail!("--cli-safe-tree writes three files and needs a real -o path, not -o -");
+        }
+        let tree_text = std::fs::read_to_string(tp)
+            .with_context(|| format!("could not read tree {}", tp.display()))?;
+        let (t2, tree2, map) = intronfate_core::malin::cli_safe_names(&text, &tree_text)?;
+        text = t2;
+        let sib = |suffix: &str| {
+            let mut s = a.out.as_os_str().to_owned();
+            s.push(suffix);
+            PathBuf::from(s)
+        };
+        extra.push((sib(".tree.nwk"), tree2));
+        extra.push((
+            sib(".names.tsv"),
+            map.iter().map(|(n, o)| format!("{n}\t{o}\n")).collect(),
+        ));
+    }
+    for (p, body) in &extra {
+        intronfate_core::util::write_atomic(p, body.as_bytes())?;
+    }
     if a.out.as_os_str() == "-" {
         // The alignment is the output: the summary line below goes to stderr.
         outmode::progress_to_stderr();
